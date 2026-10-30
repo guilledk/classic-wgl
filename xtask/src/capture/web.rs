@@ -77,6 +77,8 @@ script steps:
   sleep <s>
   move <x> <y> | click <x> <y> [right] | wheel <x> <y> <dy>
   key <key> [code] [hold]                   hold: frames (30) or seconds (8.5s)
+  key-down <key> [code] | key-up <key> [code]  press / release only (hold a modifier: key-down
+                                            Shift ShiftLeft, key G KeyG, key-up Shift ShiftLeft)
   shot <name>                               screenshot -> <out>/<name>.png
   throttle <rate>                           CDP CPU throttling (4 = a 4x slower device)
   eval <js>";
@@ -601,6 +603,12 @@ fn run_step(
                 "Input.dispatchKeyEvent",
                 json!({ "type": "keyUp", "key": key, "code": code }),
             )?;
+        }
+        "key-down" | "key-up" => {
+            let key = *a.first().with_context(|| format!("{cmd} needs a key name"))?;
+            let code = a.get(1).copied().unwrap_or(key);
+            let kind = if cmd == "key-down" { "keyDown" } else { "keyUp" };
+            cdp.call("Input.dispatchKeyEvent", json!({ "type": kind, "key": key, "code": code }))?;
         }
         "shot" => {
             let name = a.first().copied().unwrap_or("shot");
@@ -1159,6 +1167,8 @@ mod tests {
             "click",
             "wheel",
             "key",
+            "key-down",
+            "key-up",
             "shot",
             "throttle",
             "eval",
@@ -1171,7 +1181,12 @@ mod tests {
             match cmd {
                 "wait-log" => assert!(wait_log_args(rest).unwrap().1 > Duration::from_secs(1)),
                 "sleep" => assert!(duration_secs(args[0], "sleep").is_ok()),
-                "key" => assert_eq!(key_hold(args[2]).unwrap(), Hold::Frames(30)),
+                "key" => {
+                    let frames = if args[0] == "d" { 30 } else { 2 };
+                    assert_eq!(key_hold(args[2]).unwrap(), Hold::Frames(frames), "{step}");
+                }
+                // a key and its code, no hold: the script releases it itself
+                "key-down" | "key-up" => assert_eq!(args.len(), 2, "{step}"),
                 "eval" | "shot" => assert_eq!(args.len(), 1, "{step}"),
                 _ => assert!(args.iter().all(|a| a.parse::<f64>().is_ok()), "{step}"),
             }
