@@ -193,18 +193,31 @@ pub fn read_vec3(
     ensure!(accessor.dimensions() == Dimensions::Vec3, "accessor {} is not VEC3", accessor.index());
     ensure!(accessor.sparse().is_none(), "accessor {} is sparse", accessor.index());
     let count = accessor.count();
-    let Some(view) = accessor.view() else { return Ok(vec![[0.0; 3]; count]) };
+    // `count`, the offsets and the stride are the file's word.  Without a
+    // view (all zeros, per glTF) nothing bounds `count`, and such an accessor
+    // carries no geometry: refuse it rather than allocate `count` elements.
+    let Some(view) = accessor.view() else {
+        bail!("accessor {} has no bufferView", accessor.index())
+    };
     let ty = accessor.data_type();
     let size = ty.size();
     let stride = view.stride().unwrap_or(3 * size);
-    let data = &buffers[view.buffer().index()];
-    let base = view.offset() + accessor.offset();
-    let end = base + if count == 0 { 0 } else { (count - 1) * stride + 3 * size };
-    ensure!(
-        end <= view.offset() + view.length() && end <= data.len(),
-        "accessor {} overruns",
-        accessor.index()
-    );
+    // elements may not overlap, so the view's bytes bound `count` below
+    ensure!(stride >= 3 * size, "accessor {}: stride {stride}", accessor.index());
+    let data = buffers
+        .get(view.buffer().index())
+        .ok_or_else(|| anyhow!("accessor {}: no buffer data", accessor.index()))?;
+    let overruns = || anyhow!("accessor {} overruns", accessor.index());
+    let base = view.offset().checked_add(accessor.offset()).ok_or_else(overruns)?;
+    let span = match count.checked_sub(1) {
+        None => 0,
+        Some(n) => {
+            n.checked_mul(stride).and_then(|s| s.checked_add(3 * size)).ok_or_else(overruns)?
+        }
+    };
+    let end = base.checked_add(span).ok_or_else(overruns)?;
+    let view_end = view.offset().checked_add(view.length()).ok_or_else(overruns)?;
+    ensure!(end <= view_end && end <= data.len(), "accessor {} overruns", accessor.index());
     let norm = accessor.normalized();
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
@@ -306,5 +319,79 @@ mod tests {
         doc["bufferViews"][0] =
             json!({ "buffer": 0, "byteOffset": u64::MAX - 3, "byteLength": 27 });
         assert!(normalize(&doc).is_err());
+    }
+
+    /// `read_vec3` of accessor 0 of a glb with one 36-byte view (three
+    /// `FLOAT` `VEC3`s) and the given accessor / view overrides.
+    fn read_positions(accessor: Value, view: Value) -> Result<Vec<[f32; 3]>> {
+        let bin: Vec<u8> = (1..=9).flat_map(|i| (i as f32).to_le_bytes()).collect();
+        let merge = |mut base: Value, over: Value| {
+            for (k, v) in over.as_object().unwrap() {
+                if v.is_null() {
+                    base.as_object_mut().unwrap().remove(k);
+                } else {
+                    base[k] = v.clone();
+                }
+            }
+            base
+        };
+        let doc = json!({
+            "asset": { "version": "2.0" },
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": [merge(json!({ "buffer": 0, "byteLength": 36 }), view)],
+            "accessors": [merge(
+                json!({ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }),
+                accessor,
+            )]
+        });
+        // unvalidated: the `gltf` validator itself refuses a view-less accessor,
+        // and `read_vec3` must not lean on that
+        let glb = join(&doc, &bin)?;
+        let gltf::Gltf { document, blob } = gltf::Gltf::from_slice_without_validation(&glb)?;
+        let buffers = gltf::import_buffers(&document, None, blob)?;
+        let accessor = document.accessors().next().unwrap();
+        read_vec3(&accessor, &buffers)
+    }
+
+    #[test]
+    fn read_vec3_holds_the_accessor_to_its_buffer() {
+        let ok = read_positions(json!({}), json!({})).unwrap();
+        assert_eq!(ok, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
+        assert!(read_positions(json!({ "count": 0 }), json!({})).unwrap().is_empty());
+
+        let err = |accessor: Value, view: Value| {
+            read_positions(accessor, view).expect_err("hostile accessor").to_string()
+        };
+        // no view: `count` zeroed elements were allocated, unbounded
+        for count in [3u64, 1 << 40, u64::MAX] {
+            let e = err(json!({ "bufferView": null, "count": count }), json!({}));
+            assert!(e.contains("no bufferView"), "{e}");
+        }
+        // `(count - 1) * stride` wraps, with and without an explicit stride
+        for count in [u64::MAX, u64::MAX / 12 + 2, (1 << 62) + 1] {
+            assert!(err(json!({ "count": count }), json!({})).contains("overruns"));
+            assert!(
+                err(json!({ "count": count }), json!({ "byteStride": 16 })).contains("overruns")
+            );
+        }
+        // huge but not wrapping, and one element too many: nothing reserved
+        for count in [1u64 << 40, 1 << 30, 4] {
+            assert!(err(json!({ "count": count }), json!({})).contains("overruns"));
+        }
+        // offsets whose sum wraps, or that run past the view / the buffer
+        for (accessor, view) in [
+            (json!({ "byteOffset": u64::MAX - 3 }), json!({})),
+            (json!({ "byteOffset": u64::MAX - 3 }), json!({ "byteOffset": 8 })),
+            (json!({}), json!({ "byteOffset": u64::MAX - 3 })),
+            (json!({}), json!({ "byteOffset": 8, "byteLength": u64::MAX - 3 })),
+            (json!({ "byteOffset": 4 }), json!({})),
+            (json!({}), json!({ "byteLength": 32 })),
+        ] {
+            let e = err(accessor.clone(), view.clone());
+            assert!(e.contains("overruns"), "{accessor} {view}: {e}");
+        }
+        // a stride below the element size cannot bound `count` by the view
+        let e = err(json!({ "count": 9 }), json!({ "byteStride": 4 }));
+        assert!(e.contains("stride"), "{e}");
     }
 }
