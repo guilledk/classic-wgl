@@ -585,3 +585,84 @@ fn third_tilt_steps_toward_a_far_drawn_tilt() {
     let snap = pick_tilt(ax, ax, 0.7, 8.0 * deg, -7.0 * deg, false);
     assert_eq!(third_tilt(ax, ax, 0.7, &snap), None);
 }
+
+/// A v2 def of a hull plus `layer`, as a ROM could supply it.
+fn def_with_layer(layer: serde_json::Value) -> VehicleDef {
+    serde_json::from_value(serde_json::json!({
+        "version": 2, "name": "hostile", "directions": 16,
+        "layers": [{ "name": "hull", "kind": "hull", "texture": "h" }, layer]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn overflowing_frame_arithmetic_is_rejected_and_never_wraps() {
+    let all = u32::MAX;
+    let selects = [
+        FrameSelect::default(),
+        FrameSelect { dir: 15, spin: 69_999, fire: 69_999, ..Default::default() },
+        FrameSelect {
+            dir: all,
+            spin: all,
+            fire: all,
+            roll: all,
+            steer: all,
+            pitch: all,
+            clip: all,
+        },
+    ];
+
+    // A clip whose end is past `u32::MAX`.
+    let def = def_with_layer(serde_json::json!({
+        "name": "arm", "kind": "tool", "texture": "t", "parent": "hull",
+        "clips": { "swing": { "start": 4294967295u32, "frames": 2 } }
+    }));
+    let errs = def.validate().unwrap_err().join("\n");
+    assert!(errs.contains("clip 'swing' start 4294967295 + frames 2 overflows"), "{errs}");
+    let arm = &def.layers[1];
+    assert_eq!((arm.clip_frames(), arm.frame_count(16)), (all, all));
+    assert_eq!(arm.checked_frame_count(16), None);
+    for sel in &selects {
+        arm.frame_index(16, sel);
+    }
+    let last = FrameSelect { dir: 3, clip: all, ..Default::default() };
+    assert_eq!(arm.frame_index(16, &last), all, "saturates: no sheet holds it");
+    assert_eq!(arm.frame_index(16, &FrameSelect { dir: 3, ..Default::default() }), 3);
+
+    // Two axes whose product is past `u32::MAX`.
+    let def = def_with_layer(serde_json::json!({
+        "name": "gun", "kind": "turret", "texture": "t", "parent": "hull",
+        "spin_frames": 70000, "fire_frames": 70000, "radius_m": 0.3
+    }));
+    let errs = def.validate().unwrap_err().join("\n");
+    let want = "layer 'gun': frame count overflows the frame index \
+                (dir 16 x spin 70000 x fire 70000)";
+    assert!(errs.contains(want), "{errs}");
+    let gun = &def.layers[1];
+    assert_eq!((gun.checked_frame_count(16), gun.frame_count(16)), (None, all));
+    for sel in &selects {
+        gun.frame_index(16, sel);
+    }
+    assert_eq!(gun.frame_index(16, &selects[1]), all, "saturates instead of wrapping");
+    // below the overflow the radix is the usual one
+    let low = FrameSelect { dir: 3, spin: 2, fire: 1, ..Default::default() };
+    assert_eq!(gun.frame_index(16, &low), (70000 + 2) * 16 + 3);
+
+    // The limit is the index type's, no lower: a product that fits validates.
+    let def = def_with_layer(serde_json::json!({
+        "name": "wheel", "kind": "wheel", "texture": "t", "parent": "hull",
+        "spin_frames": 268435455u32, "radius_m": 0.3
+    }));
+    def.validate().expect("16 x 268435455 fits a u32");
+    let wheel = &def.layers[1];
+    assert_eq!(wheel.frame_count(16), 4_294_967_280);
+    let last = FrameSelect { dir: 15, spin: 268_435_454, ..Default::default() };
+    assert_eq!(wheel.frame_index(16, &last), 4_294_967_279);
+
+    // The v1 / frame-table radix saturates the same way.
+    let steep = Some(AngleAxis::symmetric(70000, 20.0));
+    let axes = SpriteAxes { directions: 16, pitch: steep, roll: steep };
+    assert_eq!(axes.frame_count(), all);
+    assert_eq!(axes.frame_index(15, 69_999, 69_999), all);
+    assert_eq!(axes.frame_index(15, 0, 2), 2 * 16 + 15);
+}

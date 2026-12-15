@@ -164,7 +164,7 @@ pub(super) fn clip_frame(def: &ClipDef, play: &ClipPlay) -> (u32, bool) {
         ((k % n as u64) as u32, false)
     };
     let local = if play.speed < 0.0 { n - 1 - local } else { local };
-    (def.start + local, done)
+    (def.start.saturating_add(local), done)
 }
 
 /// A layer's clip by name; `fire` on a turret is its fire frames.

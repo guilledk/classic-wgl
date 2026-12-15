@@ -433,7 +433,7 @@ impl VehicleLayerDef {
 
     /// Length of the clip axis: one past the last frame any clip uses.
     pub fn clip_frames(&self) -> u32 {
-        self.clips.values().map(|c| c.start + c.frames).max().unwrap_or(0)
+        self.clips.values().map(|c| c.start.saturating_add(c.frames)).max().unwrap_or(0)
     }
 
     /// Frame count along `axis` (1 when absent).
@@ -451,11 +451,21 @@ impl VehicleLayerDef {
 
     /// Total frames the layer's sheet must hold.
     pub fn frame_count(&self, vehicle_dirs: u32) -> u32 {
-        FrameAxis::ORDER.iter().map(|&a| self.axis_count(a, vehicle_dirs)).product()
+        self.checked_frame_count(vehicle_dirs).unwrap_or(u32::MAX)
+    }
+
+    /// [`Self::frame_count`], or `None` when the axis counts' product does not
+    /// fit a `u32` (a def [`validate`] rejects).
+    pub fn checked_frame_count(&self, vehicle_dirs: u32) -> Option<u32> {
+        FrameAxis::ORDER
+            .iter()
+            .try_fold(1u32, |n, &a| n.checked_mul(self.axis_count(a, vehicle_dirs)))
     }
 
     /// The `{texture}_{index}` index of `sel` (mixed radix over
-    /// [`FrameAxis::ORDER`]).
+    /// [`FrameAxis::ORDER`]).  Total: a def whose axis counts overflow a `u32`
+    /// (which [`validate`] rejects, but still registers) saturates to an
+    /// index no sheet holds instead of wrapping onto a real frame.
     pub fn frame_index(&self, vehicle_dirs: u32, sel: &FrameSelect) -> u32 {
         let mut index = 0u32;
         let mut stride = 1u32;
@@ -470,8 +480,8 @@ impl VehicleLayerDef {
                 FrameAxis::Pitch => sel.pitch.min(n - 1),
                 FrameAxis::Clip => sel.clip.min(n - 1),
             };
-            index += v * stride;
-            stride *= n;
+            index = index.saturating_add(v.saturating_mul(stride));
+            stride = stride.saturating_mul(n);
         }
         index
     }
@@ -707,14 +717,15 @@ impl SpriteAxes {
         let d = self.directions.max(1);
         let r = self.roll.map_or(1, |a| a.count());
         let p = self.pitch.map_or(1, |a| a.count());
-        (pitch.min(p - 1) * r + roll.min(r - 1)) * d + dir % d
+        let tilt = pitch.min(p - 1).saturating_mul(r).saturating_add(roll.min(r - 1));
+        tilt.saturating_mul(d).saturating_add(dir % d)
     }
 
     /// Frames the sheet must hold.
     pub fn frame_count(&self) -> u32 {
         let r = self.roll.map_or(1, |a| a.count());
         let p = self.pitch.map_or(1, |a| a.count());
-        self.directions.max(1) * r * p
+        self.directions.max(1).saturating_mul(r).saturating_mul(p)
     }
 
     /// The nearest tilt levels `(pitch, roll)` for a tilt in radians.
@@ -881,6 +892,24 @@ pub fn validate(def: &crate::types::VehicleDef) -> Result<(), Vec<String>> {
             if !(c.fps > 0.0 && c.fps.is_finite()) {
                 errs.push(format!("{who}: clip '{cname}' fps must be > 0"));
             }
+            if c.start.checked_add(c.frames).is_none() {
+                errs.push(format!(
+                    "{who}: clip '{cname}' start {} + frames {} overflows the frame index",
+                    c.start, c.frames
+                ));
+            }
+        }
+        if l.checked_frame_count(def.directions).is_none() {
+            let counts: Vec<String> = FrameAxis::ORDER
+                .iter()
+                .map(|&a| (a, l.axis_count(a, def.directions)))
+                .filter(|&(_, n)| n > 1)
+                .map(|(a, n)| format!("{} {n}", a.name()))
+                .collect();
+            errs.push(format!(
+                "{who}: frame count overflows the frame index ({})",
+                counts.join(" x ")
+            ));
         }
         if let Some(r) = l.depth_range_m {
             if !(r > 0.0 && r.is_finite()) {

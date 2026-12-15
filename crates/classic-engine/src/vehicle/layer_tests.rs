@@ -1108,3 +1108,36 @@ fn a_hull_drawn_from_its_levels_keeps_the_dead_zone() {
     let v = IsoVehicle::clone(&engine.world.get::<&IsoVehicle>(engine.names["rover"]).unwrap());
     assert!((v.pitch.to_degrees() - 3.7).abs() < 0.5, "{}", v.pitch.to_degrees());
 }
+
+/// A def that fails validation is still registered (`register_manifest_metadata`
+/// only warns), so the per-frame framing has to survive its arithmetic.
+#[test]
+fn a_registered_def_with_overflowing_frames_never_panics() {
+    let mut def = tank_def();
+    def.layers[3].fire_frames = 70_000;
+    def.layers[3].spin_frames = 70_000;
+    def.layers[4].clips.insert("swing".into(), ClipDef { start: u32::MAX, frames: 2, fps: 10.0 });
+    let errs = def.validate().unwrap_err().join("\n");
+    assert!(errs.contains("layer 'turret': frame count overflows"), "{errs}");
+    assert!(errs.contains("clip 'swing' start 4294967295 + frames 2 overflows"), "{errs}");
+
+    let mut engine = Engine::new_for_test();
+    let tm =
+        engine.world.spawn((super::tests::flat_tilemap_pub(24, 24), Role::new(RoleKind::Tilemap)));
+    engine.names.insert("tilemap".into(), tm);
+    engine.vehicles.insert("tank".into(), def);
+    tables(&mut engine);
+    assert!(engine.spawn_vehicle("tank", "tank", 8.0, 8.0));
+    assert!(engine.vehicle_play("tank", "crane", "swing", 1.0, 0));
+    assert!(engine.vehicle_play("tank", "turret", super::FIRE_CLIP, 1.0, 0));
+    assert!(engine.vehicle_aim_angles("tank", 135.0, 25.0));
+    for _ in 0..8 {
+        engine.time.delta = 0.15;
+        engine.update_vehicles();
+    }
+    // the second clip frame is past `u32::MAX`: an index no sheet holds
+    assert_eq!(frame_name(&engine, "tank.crane"), format!("tankCrane_{}", u32::MAX));
+    let cd = ClipDef { start: u32::MAX, frames: 2, fps: 10.0 };
+    let play = ClipPlay { clip: "swing".into(), time: 0.15, speed: 1.0, repeat: 0 };
+    assert_eq!(clip_frame(&cd, &play), (u32::MAX, false));
+}
