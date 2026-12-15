@@ -81,6 +81,16 @@
             export RUSTFLAGS="-D warnings"
             export LD_LIBRARY_PATH="${pkgs.libxkbcommon}/lib:${pkgs.libx11}/lib:${pkgs.mesa}/lib:${pkgs.libGL}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
+            # Load this flake's Mesa, not the host's /run/opengl-driver.  glvnd
+            # resolves the EGL vendor (and Mesa its DRI / GBM backends) from
+            # the host by default; once the host's Mesa is built against a
+            # newer glibc than this shell carries, nothing loads and the
+            # headless platform dies with "eglGetDisplay returned NULL".
+            # Still the hardware GPU, through the pinned userspace driver.
+            export __EGL_VENDOR_LIBRARY_DIRS="${pkgs.mesa}/share/glvnd/egl_vendor.d"
+            export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri"
+            export GBM_BACKENDS_PATH="${pkgs.mesa}/lib/gbm"
+
             echo "┌─────────────────────────────────────────┐"
             echo "│  classic-wgl Rust dev shell             │"
             echo "│  cargo xtask fetch-roms  fetch ROMs    │"
