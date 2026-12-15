@@ -476,6 +476,53 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
 
 ### Fixed
 
+- A crafted `.glb` could panic the model loader or make it ask for a huge
+  allocation through `EXT_meshopt_compression`: `decode_vertex_buffer`
+  sized its output `count * byteStride` from the JSON before reading the
+  stream, and the view's `byteLength` was only compared after the decode.
+  The vertex decoder now rejects a `count` its stream cannot encode (every
+  block of up to 256 vertices costs at least one byte, so `count <= 256 *
+  len`), the sizes are checked products and sums, and `normalize_glb`
+  requires `count * byteStride == byteLength` before decoding (#202).
+- `model_ext::read_vec3` trusted the accessor's `count`: `(count - 1) *
+  stride` and the view / accessor offsets were unchecked, so a crafted
+  POSITION or NORMAL accessor panicked on overflow.  Every sum and
+  product is checked, a stride below the element size is rejected (so the
+  view's bytes bound `count`), and an accessor with no `bufferView` is an
+  error instead of `count` zeroed elements (#202).
+- A model's `classic_atlas` binding resolves by the engine's `ns::name`
+  rule (`Engine::resolve_resource`): a qualified `<ns>::<texture>` binds
+  only that texture, and a bare `<texture>` binds the model's own ROM's,
+  then the global one, never a dependency's.  It used to fall back from a
+  missing `<ns>::<texture>` to the global bare name, and never tried a
+  bare key in the model's namespace.  A ROM with no namespace whose glb
+  names `<ns>::<texture>` no longer binds the global texture (#202).
+- A vehicle def whose frame arithmetic overflows a `u32` (a clip
+  `{"start": 4294967295, "frames": 2}`, or `spin_frames` x `fire_frames`
+  of 70000) panicked every frame in a dev build and wrapped onto a real
+  frame in release, because a def that fails validation is still
+  registered.  `validate` now reports an overflowing clip or axis-count
+  product, and `frame_index` / `frame_count` / `clip_frames` (and
+  `SpriteAxes`) saturate to an index no sheet holds.  Defs that fit are
+  accepted as before (#202).
+- Despawning a vehicle left its part sprites behind: a v2 unit's
+  `{vehicle}.{layer}` entities stayed drawn with their names registered,
+  so spawning the same name again failed for good, and a v1 unit orphaned
+  its wheels and tires.  `Engine::despawn_named` (the guest `despawn`)
+  takes a vehicle's parts with it, and a v2 spawn that finds a layer name
+  taken part-way removes the layers it had already spawned (#202).
+- A hidden `Model` shown again drew one frame at the pose it had when it
+  was hidden, a `Light` parented to it used the old rig offset, and
+  `model_node_pos` on a hidden model returned that stale pose.
+  `Engine::set_enabled` re-samples a model it un-hides, and
+  `model_node_pos` samples the node at the model's clip time when the
+  cached pose is stale.  Unchanged and hidden poses are still skipped each
+  frame (#202).
+- The 1x1 shadow placeholder texture is uploaded from a `[u32; 1]` instead
+  of `u32::MAX.to_le_bytes()`: glow's web path views `UNSIGNED_INT` data
+  through a `*const u32`, which an align-1 `[u8; 4]` does not guarantee
+  (#202).
+
 - The visual boot loader could panic the web build with `texture
   'lunar-common::lunar-common_atlas_2' not found` (in
   `draw_shadow_sprite_batches`) on slower machines: the boot spawns the
