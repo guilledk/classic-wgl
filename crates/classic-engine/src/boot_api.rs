@@ -1523,7 +1523,7 @@ impl Engine {
         let atlases = asset
             .meshes
             .iter()
-            .map(|m| m.atlas.as_deref().map(|k| self.model_atlas_texture(k)))
+            .map(|m| m.atlas.as_deref().map(|k| self.model_atlas_texture(name, k)))
             .collect();
         self.model_gpu.insert(name, meshes, asset.images.len(), atlases);
         for (ii, (img, alpha)) in asset.images.iter_mut().zip(masks).enumerate() {

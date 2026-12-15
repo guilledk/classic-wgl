@@ -255,21 +255,19 @@ impl Engine {
         true
     }
 
-    /// The `Gfx.textures` key a mesh's bound atlas (`classic_atlas`,
-    /// `"<ns>::<texture>"`, a ROM catalog PNG) draws with: the key itself,
-    /// else its bare `<texture>` (a single-ROM boot registers textures
-    /// unqualified).  Resolved when the glb loads: a ROM's textures upload
-    /// before its models.
-    pub(crate) fn model_atlas_texture(&self, key: &str) -> String {
-        let has = |k: &str| self.gfx.as_ref().is_some_and(|g| g.textures.contains_key(k));
-        if !has(key) {
-            if let Some((_, bare)) = key.rsplit_once("::") {
-                if has(bare) {
-                    return bare.to_string();
-                }
-            }
-        }
-        key.to_string()
+    /// The `Gfx.textures` key a mesh's bound atlas (`classic_atlas`, a ROM
+    /// catalog PNG) draws with, for a mesh of the model resource `model`.
+    /// The engine's `ns::name` rule ([`Engine::resolve_resource`]), with the
+    /// model's own ROM namespace (its name's) as the referring one: a
+    /// qualified `<ns>::<texture>` binds only that texture; a bare
+    /// `<texture>` binds the model's own ROM's, else the global one, never a
+    /// dependency's.  An unresolved key is kept as written (the draw reports
+    /// the dangling name).  Resolved when the glb loads: a ROM's textures
+    /// register before its models.
+    pub(crate) fn model_atlas_texture(&self, model: &str, key: &str) -> String {
+        let ns = Self::namespace_of(model);
+        self.resolve_resource(&ns, crate::ResourceKind::Texture, key)
+            .unwrap_or_else(|| key.to_string())
     }
 
     /// Whether a named (namespace-resolved) model resource is loaded.
@@ -1105,10 +1103,46 @@ mod tests {
         e.update_models(0.0);
         let draws = e.model_draws(&[(0.0, ent, DrawKind::Model)], &HashMap::new());
         let inst = &draws[0].instances[0];
-        // no Gfx in tests: the key is used as is
+        // unregistered: the key is kept as written
         assert_eq!(e.model_gpu.texture(inst.mesh), Some("buildtest::kit_atlas"));
         assert!(inst.team.is_some() && inst.emissive.len() == 1);
         assert!(!inst.alpha_test, "the (cut) embedded image is not what draws");
+    }
+
+    /// The texture a glb named `model` draws with for `classic_atlas: key`,
+    /// through the load path (`load_model_glb` → `ModelGpuStore`).
+    fn bound_atlas(e: &mut Engine, model: &str, key: &str) -> String {
+        let extras = format!(r#","extras":{{"classic_atlas":"{key}"}}"#);
+        e.load_model_glb(model, &textured_glb_extras(&png_2x2([0, 0, 0, 255]), &extras)).unwrap();
+        let slot = e.model_gpu.slot(model).unwrap();
+        let image = e.model_gpu.mesh_image(slot, 0, None);
+        e.model_gpu.texture(MeshRef { slot, mesh: 0, image }).unwrap().to_string()
+    }
+
+    #[test]
+    fn a_bound_atlas_resolves_by_the_namespace_rule() {
+        let mut e = Engine::new_for_test();
+        for t in ["scene::kit", "scene::own", "own", "shared", "common::dep", "other::only"] {
+            e.texture_names.insert(t.to_string());
+        }
+        // qualified: that texture, whichever ROM the model is from
+        assert_eq!(bound_atlas(&mut e, "scene::hut", "scene::kit"), "scene::kit");
+        assert_eq!(bound_atlas(&mut e, "scene::hut", "common::dep"), "common::dep");
+        assert_eq!(bound_atlas(&mut e, "hut", "common::dep"), "common::dep");
+        // a qualified miss stays a miss: no fall back to the global bare name
+        assert_eq!(bound_atlas(&mut e, "scene::hut", "scene::shared"), "scene::shared");
+        assert_eq!(bound_atlas(&mut e, "hut", "gone::own"), "gone::own");
+        // bare: the model's own ROM namespace first ...
+        assert_eq!(bound_atlas(&mut e, "scene::hut", "own"), "scene::own");
+        assert_eq!(bound_atlas(&mut e, "scene::hut", "kit"), "scene::kit");
+        // ... then the global one
+        assert_eq!(bound_atlas(&mut e, "scene::hut", "shared"), "shared");
+        assert_eq!(bound_atlas(&mut e, "hut", "own"), "own", "a global model: global only");
+        // ... and never a dependency's (or any other ROM's)
+        assert_eq!(bound_atlas(&mut e, "scene::hut", "dep"), "dep");
+        assert_eq!(bound_atlas(&mut e, "scene::hut", "only"), "only");
+        assert_eq!(bound_atlas(&mut e, "hut", "kit"), "kit");
+        assert!(!e.texture_names.contains("dep") && !e.texture_names.contains("kit"));
     }
 
     #[test]
