@@ -85,7 +85,9 @@ pub(crate) fn shadow_placeholder(gl: &glow::Context) -> glow::Texture {
     unsafe {
         let tex = gl.create_texture().expect("create shadow placeholder");
         gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-        let one = u32::MAX.to_le_bytes();
+        // A `[u32; 1]`, not `to_le_bytes()`: glow's web path views
+        // `UNSIGNED_INT` data through a `*const u32`, valid only when aligned.
+        let one = [u32::MAX];
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
@@ -95,7 +97,7 @@ pub(crate) fn shadow_placeholder(gl: &glow::Context) -> glow::Texture {
             0,
             glow::DEPTH_COMPONENT,
             glow::UNSIGNED_INT,
-            glow::PixelUnpackData::Slice(Some(&one)),
+            glow::PixelUnpackData::Slice(Some(bytemuck::cast_slice(&one))),
         );
         set_shadow_compare(gl);
         gl.bind_texture(glow::TEXTURE_2D, None);
