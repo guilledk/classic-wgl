@@ -2269,3 +2269,25 @@ fn a_v1_vehicle_keeps_its_tilt_dead_zone() {
     let p = engine.world.get::<&IsoVehicle>(ve).unwrap().pitch.to_degrees();
     assert!((p - 3.7).abs() < 0.5, "v1 pitch {p}");
 }
+
+#[test]
+fn despawning_a_v1_vehicle_takes_its_wheels_and_tires() {
+    let mut engine = engine_with_lrvtest_like_map(None);
+    let (mut def, anchors) = lrv_def_real();
+    def.tires = ["tire_fl", "tire_fr"]
+        .map(|n| VehiclePartDef { name: n.into(), texture: "lrvTire".into() })
+        .into();
+    insert_lrv(&mut engine, (def, anchors));
+    let census = |e: &Engine| (e.world.len(), e.names.len(), e.name_order.len());
+    let empty = census(&engine);
+    for round in 0..3 {
+        assert!(engine.spawn_vehicle("lrv", "lrv", 5.5, 10.5), "round {round}");
+        let parts = engine.vehicle_part_entities("lrv");
+        assert_eq!(parts.len(), 7, "the body, four wheels and two tires");
+        assert!(engine.despawn_named("lrv"));
+        assert!(parts.iter().all(|&e| !engine.world.contains(e)), "a part is still alive");
+        let left: Vec<_> = engine.names.keys().filter(|n| n.starts_with("lrv")).collect();
+        assert!(left.is_empty(), "names left registered: {left:?}");
+        assert_eq!(census(&engine), empty, "round {round}");
+    }
+}

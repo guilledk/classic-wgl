@@ -253,7 +253,7 @@ impl Engine {
             }
         };
 
-        let mut states = Vec::with_capacity(def.layers.len());
+        let mut states: Vec<VehicleLayerState> = Vec::with_capacity(def.layers.len());
         let mut body_sprite = None;
         for (i, l) in def.layers.iter().enumerate() {
             let entity = Self::vehicle_layer_entity(entity_name, l);
@@ -280,6 +280,13 @@ impl Engine {
                 body_sprite = Some(sprite);
             } else {
                 if self.names.contains_key(&entity) {
+                    // Bail out whole: take back the layers spawned so far,
+                    // or they stay drawn under names nothing owns.
+                    for s in &states {
+                        if s.def_index != hull_index {
+                            self.despawn_named(&s.entity);
+                        }
+                    }
                     return false;
                 }
                 let e = self.world.spawn((sprite, Transform::new(Vec3::new(x, y, 0.0), Vec3::ONE)));
