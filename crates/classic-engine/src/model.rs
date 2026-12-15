@@ -177,6 +177,18 @@ impl ModelDraw {
     }
 }
 
+/// Whether `m.pose_key` says the cached pose is exactly the one its glb,
+/// clip, clip time and scale give now.
+fn pose_is_fresh(generation: u64, clip: Option<usize>, m: &Model, tf: &Transform) -> bool {
+    m.pose_key.as_ref().is_some_and(|k| {
+        k.generation == generation
+            && k.clip == clip
+            && k.time == m.time.to_bits()
+            && k.scale == tf.scale.to_array().map(f32::to_bits)
+            && k.model == m.model
+    })
+}
+
 /// Sample `m`'s pose from `asset` at `m.time` (an out-of-range or missing clip
 /// index is the rest pose) into `Model.node_world` + `Model.frame_offset`,
 /// unless `m.pose_key` says the cached pose already is exactly that.
@@ -188,14 +200,7 @@ fn sample_pose(
     tf: &Transform,
     scratch: &mut PoseScratch,
 ) {
-    let fresh = m.pose_key.as_ref().is_some_and(|k| {
-        k.generation == generation
-            && k.clip == clip
-            && k.time == m.time.to_bits()
-            && k.scale == tf.scale.to_array().map(f32::to_bits)
-            && k.model == m.model
-    });
-    if fresh {
+    if pose_is_fresh(generation, clip, m, tf) {
         return;
     }
     let mut world = std::mem::take(&mut m.node_world);
@@ -283,12 +288,21 @@ impl Engine {
     ///
     /// The pose is this frame's: the model system's `on_update` re-samples
     /// it before the guests' (registered after it), and `start_model_clip`
-    /// re-samples immediately.
+    /// and un-hiding re-sample immediately.  Where the cached pose is not
+    /// (a hidden model's is not kept up, see [`Engine::update_models`]), the
+    /// node is sampled here at the model's clip time, without caching it.
     pub fn model_node_pos(&self, name: &str, node: &str) -> Option<Vec3> {
         let &entity = self.names.get(name)?;
         let tf = self.world.get::<&Transform>(entity).ok()?;
         let m = self.world.get::<&Model>(entity).ok()?;
-        Some(self.model_node_world(&tf, &m, node)?.w_axis.truncate())
+        let asset = self.models.get(&m.model)?;
+        let clip = m.clip.as_deref().and_then(|c| asset.clip_index(c));
+        if pose_is_fresh(self.model_generation, clip, &m, &tf) {
+            return Some(self.model_node_world(&tf, &m, node)?.w_axis.truncate());
+        }
+        let idx = *self.node_indices(&m.model, asset, node, false).first()?;
+        let pose = asset.node_world_transforms(clip.unwrap_or(usize::MAX), m.time);
+        Some((self.model_placement(&tf, &m.tilemap)? * *pose.get(idx)?).w_axis.truncate())
     }
 
     /// Set a named `Model` entity's team colour (`Model.tint`, RGB in the
@@ -1250,6 +1264,71 @@ mod tests {
         assert!(e.model_node_pos("ghost", "nozzle").is_none(), "unknown entity");
         e.world.get::<&mut Model>(rocket).unwrap().model = "missing".into();
         assert!(e.model_node_pos("rocket", "nozzle").is_none(), "unknown model resource");
+    }
+
+    #[test]
+    fn an_unhidden_model_is_posed_in_the_same_frame() {
+        let mut e = Engine::new_for_test();
+        flat_tilemap(&mut e);
+        let nozzle = r#",{"name":"nozzle","translation":[0,-1,0]}"#;
+        e.load_model_glb("landing", &tiny_glb_with_nodes("landing", nozzle)).unwrap();
+        let tile = Vec3::new(3.0, 2.0, 0.0);
+        let rocket =
+            e.world.spawn((Transform::new(tile, Vec3::ONE), Model::new("landing", "tilemap")));
+        e.names.insert("rocket".into(), rocket);
+        e.world.spawn((Light {
+            kind: LightKind::Point,
+            position: Vec3::ZERO,
+            color: [1.0, 0.6, 0.2],
+            intensity: 3.0,
+            radius: 8.0,
+            dir: Vec3::ZERO,
+            cone_angle: 0.0,
+            parent: Some("rocket".into()),
+            node: None,
+        },));
+        let ground = iso_world_pos(tile.x, tile.y, 0.0);
+        let rig = |e: &Engine| e.world.get::<&Model>(rocket).unwrap().frame_offset;
+        let near = |a: Vec3, b: Vec3| (a - b).length() < 1e-4;
+        // the clip runs the rig from world (-4, 4, 10) to (0, 0, 2) in 1 s
+        let (start, mid, late) =
+            (Vec3::new(-4.0, 4.0, 10.0), Vec3::new(-2.0, 2.0, 6.0), Vec3::new(-1.0, 1.0, 4.0));
+        let below = Vec3::new(0.0, 0.0, -1.0);
+        assert!(e.start_model_clip("rocket", "landing", false));
+        e.update_models(0.0);
+        assert!(near(rig(&e), start), "{}", rig(&e));
+
+        // Hidden: the clip runs on, the cached pose is left alone ...
+        assert!(e.set_enabled_named("rocket", false));
+        e.update_models(0.5);
+        assert!(near(rig(&e), start), "a hidden model is not sampled: {}", rig(&e));
+        // ... but its node position is still this frame's, uncached.
+        let p = e.model_node_pos("rocket", "nozzle").unwrap();
+        assert!(near(p, ground + mid + below), "hidden: {p}");
+        assert!(near(rig(&e), start), "reading a node does not sample the model");
+
+        // Shown again after another quarter second, and read in the same
+        // frame: `update_models` has not run since.
+        e.update_models(0.25);
+        assert!(near(rig(&e), start));
+        assert!(e.set_enabled_named("rocket", true));
+        assert!(near(rig(&e), late), "un-hiding poses the model: {}", rig(&e));
+        let p = e.model_node_pos("rocket", "nozzle").unwrap();
+        assert!(near(p, ground + late + below), "shown: {p}");
+        let lights = e.gather_lights();
+        assert!(near(lights[0].position, ground + late), "{}", lights[0].position);
+        let draws = e.model_draws(&[(0.0, rocket, DrawKind::Model)], &HashMap::new());
+        let drawn = draws[0].instances[0].model.w_axis.truncate();
+        assert!(near(drawn, ground + late), "{drawn}");
+
+        // Steady state: an unchanged pose is still not sampled again, and
+        // showing a model that is not hidden samples nothing.
+        let sentinel = Vec3::splat(123.0);
+        e.world.get::<&mut Model>(rocket).unwrap().frame_offset = sentinel;
+        e.world.get::<&mut Model>(rocket).unwrap().playing = false;
+        e.update_models(0.016);
+        assert!(e.set_enabled_named("rocket", true));
+        assert_eq!(rig(&e), sentinel);
     }
 
     #[test]

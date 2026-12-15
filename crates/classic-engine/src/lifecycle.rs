@@ -1882,6 +1882,10 @@ impl Engine {
         let has_disabled = self.world.get::<&classic_core::components::Disabled>(entity).is_ok();
         if enabled && has_disabled {
             let _ = self.world.remove_one::<classic_core::components::Disabled>(entity);
+            // A hidden `Model`'s clip advanced without its pose being
+            // sampled (`update_models`): pose it now, so this frame's draw
+            // and its parented lights do not see where it was when hidden.
+            self.resample_model(entity);
         } else if !enabled && !has_disabled {
             let _ = self.world.insert_one(entity, classic_core::components::Disabled);
         }
