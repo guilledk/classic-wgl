@@ -226,8 +226,21 @@ pub fn decode_vertex_buffer(src: &[u8], count: usize, vertex_size: usize) -> Res
     // the decode may read group data up to the tail (never into it past the
     // padding), exactly like the reference
     let mut c = Cursor { data: &src[..src.len()], pos: 1 };
-    let mut out = vec![0u8; count * vertex_size];
     let bs = block_size(vertex_size);
+    // `count` is untrusted (a glb's JSON): bound it by what `src` can encode
+    // before sizing the output.  Every block of up to `bs` (<= 256) vertices
+    // costs at least its control bytes (v1) or one header byte per byte plane
+    // (v0), so no stream of `src.len()` bytes holds more blocks than this.
+    let min_block = if version == 0 { vertex_size } else { vertex_size / 4 };
+    ensure!(
+        count.div_ceil(bs).checked_mul(min_block).is_some_and(|b| b <= src.len()),
+        "meshopt: {count} vertices cannot come from {} encoded bytes",
+        src.len()
+    );
+    let out_len = count
+        .checked_mul(vertex_size)
+        .ok_or_else(|| anyhow::anyhow!("meshopt: {count} x {vertex_size} B overflows"))?;
+    let mut out = vec![0u8; out_len];
     let mut buf = vec![0u8; BLOCK_MAX_SIZE * 4 + GROUP_SIZE];
     let mut transposed = vec![0u8; BLOCK_SIZE_BYTES];
     let mut off = 0;
@@ -326,7 +339,8 @@ pub fn decode_index_buffer(src: &[u8], count: usize, index_size: usize) -> Resul
     let safe_end = src.len() - 16;
     let aux = &src[safe_end..];
     let mut c = Cursor { data: &src[..safe_end + 16], pos: code_end };
-    let mut out = Vec::with_capacity(count * index_size);
+    // `count <= 3 * src.len()` by the length check above
+    let mut out = Vec::with_capacity(count.saturating_mul(index_size));
     let push_v = |vert: &mut [u32; 16], vo: &mut usize, v: u32, cond: bool| {
         vert[*vo] = v;
         *vo = (*vo + cond as usize) & 15;
@@ -438,13 +452,17 @@ pub fn decode_index_buffer(src: &[u8], count: usize, index_size: usize) -> Resul
 /// meshoptimizer's `meshopt_decodeIndexSequence`.
 pub fn decode_index_sequence(src: &[u8], count: usize, index_size: usize) -> Result<Vec<u8>> {
     ensure!(index_size == 2 || index_size == 4, "meshopt: index size {index_size}");
-    ensure!(src.len() >= 1 + count + 4, "meshopt: truncated index sequence");
+    ensure!(
+        count.checked_add(1 + 4).is_some_and(|n| src.len() >= n),
+        "meshopt: truncated index sequence"
+    );
     ensure!(src[0] & 0xf0 == SEQUENCE_HEADER, "meshopt: not an index sequence");
     ensure!(src[0] & 0x0f <= 1, "meshopt: index sequence version {}", src[0] & 0x0f);
     let safe_end = src.len() - 4;
     let mut c = Cursor { data: src, pos: 1 };
     let mut last = [0u32; 2];
-    let mut out = Vec::with_capacity(count * index_size);
+    // `count < src.len()` by the length check above
+    let mut out = Vec::with_capacity(count.saturating_mul(index_size));
     for _ in 0..count {
         ensure!(c.pos < safe_end, "meshopt: truncated index sequence data");
         let mut v = vbyte(&mut c)?;
@@ -777,5 +795,37 @@ mod tests {
         assert!(decode_view(&[0u8; 40], 4, 4, Mode::Attributes, Filter::None).is_err());
         assert!(decode_view(&[0xe1; 3], 3, 2, Mode::Triangles, Filter::None).is_err());
         assert!(Mode::parse("STRIPS").is_err() && Filter::parse("COLOR").is_err());
+    }
+
+    /// A hostile `count` (a glb's JSON, not the stream) is an error for every
+    /// mode: neither a wrapped `count * stride` nor a huge allocation.
+    #[test]
+    fn hostile_counts_are_errors_not_panics() {
+        // a 26-byte v1 vertex stream: header, then nothing but tail
+        let mut vtx = vec![0u8; 26];
+        vtx[0] = VERTEX_HEADER | 1;
+        for count in [1usize << 62, usize::MAX, usize::MAX / 4 + 1, 1 << 30, 1 << 40, 26 * 256 + 1]
+        {
+            for stride in [4usize, 8, 16, 256] {
+                let err = decode_view(&vtx, count, stride, Mode::Attributes, Filter::None)
+                    .expect_err("hostile vertex count");
+                assert!(err.to_string().contains("meshopt"), "{err}");
+            }
+            for (mode, lead) in [(Mode::Triangles, INDEX_HEADER | 1), (Mode::Indices, 0xd1)] {
+                let mut idx = vec![0u8; 26];
+                idx[0] = lead;
+                for size in [2usize, 4] {
+                    assert!(decode_view(&idx, count, size, mode, Filter::None).is_err());
+                    assert!(decode_view(&idx, count / 3 * 3, size, mode, Filter::None).is_err());
+                }
+            }
+        }
+        // the bound keeps the densest real stream: a v1 block whose planes
+        // are all "zero" control costs `stride / 4` bytes for 256 vertices
+        let mut zeros = vec![0u8; 1 + 2 + 24];
+        zeros[0] = VERTEX_HEADER | 1;
+        zeros[1] = 0xaa;
+        zeros[2] = 0xaa;
+        assert_eq!(decode_vertex_buffer(&zeros, 512, 4).unwrap(), vec![0u8; 512 * 4]);
     }
 }

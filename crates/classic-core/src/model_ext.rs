@@ -135,12 +135,19 @@ fn decode_views(json: &mut Value, bin: &[u8]) -> Result<Vec<u8>> {
                 let filter = meshopt::Filter::parse(
                     ext.get("filter").and_then(Value::as_str).unwrap_or("NONE"),
                 )?;
-                let enc = src
-                    .get(off..off + len)
+                let enc = off
+                    .checked_add(len)
+                    .and_then(|end| src.get(off..end))
                     .ok_or_else(|| anyhow!("view {vi}: compressed range past its buffer"))?;
+                // `count` and `byteStride` are the file's word: hold them to
+                // the view they decode into before decoding anything
+                let size = count
+                    .checked_mul(stride)
+                    .ok_or_else(|| anyhow!("view {vi}: count {count} x stride {stride}"))?;
+                let want = num(v, "byteLength").unwrap_or(size);
+                ensure!(size == want, "view {vi}: decodes to {size} B, view says {want}");
                 let dec = meshopt::decode_view(enc, count, stride, mode, filter)
                     .with_context(|| format!("bufferView {vi}: EXT_meshopt_compression"))?;
-                let want = num(v, "byteLength").unwrap_or(dec.len());
                 ensure!(dec.len() == want, "view {vi}: decoded {} B, view says {want}", dec.len());
                 if let Some(e) = v.get_mut("extensions").and_then(Value::as_object_mut) {
                     e.remove(EXT_MESHOPT_COMPRESSION);
@@ -156,7 +163,8 @@ fn decode_views(json: &mut Value, bin: &[u8]) -> Result<Vec<u8>> {
                 let src = data_of(b)?;
                 let off = num(v, "byteOffset").unwrap_or(0);
                 let len = num(v, "byteLength").ok_or_else(|| anyhow!("view {vi}: byteLength"))?;
-                src.get(off..off + len)
+                off.checked_add(len)
+                    .and_then(|end| src.get(off..end))
                     .ok_or_else(|| anyhow!("view {vi}: past its buffer"))?
                     .to_vec()
             }
@@ -231,5 +239,72 @@ fn scale(v: f32, max: f32, normalized: bool, signed: bool) -> f32 {
         s.max(-1.0)
     } else {
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The densest vertex stream there is: two v1 blocks of 256 all-zero
+    /// 4-byte vertices in 27 bytes (header, a control byte per block, tail).
+    const ZEROS: usize = 512;
+    fn zero_stream() -> Vec<u8> {
+        let mut enc = vec![0u8; 1 + 2 + 24];
+        (enc[0], enc[1], enc[2]) = (0xa1, 0xaa, 0xaa);
+        enc
+    }
+
+    /// A glb whose one view is that stream, `EXT_meshopt_compression`ed with
+    /// the given `count` / `byteStride` into a view of `byte_length`.
+    fn meshopt_doc(count: u64, stride: u64, byte_length: u64) -> Value {
+        json!({
+            "asset": { "version": "2.0" },
+            "extensionsUsed": [EXT_MESHOPT_COMPRESSION],
+            "extensionsRequired": [EXT_MESHOPT_COMPRESSION],
+            "buffers": [{ "byteLength": 28 }, { "byteLength": byte_length,
+                "extensions": { "EXT_meshopt_compression": { "fallback": true } } }],
+            "bufferViews": [{ "buffer": 1, "byteOffset": 0, "byteLength": byte_length,
+                "extensions": { "EXT_meshopt_compression": {
+                    "buffer": 0, "byteOffset": 0, "byteLength": 27,
+                    "byteStride": stride, "count": count, "mode": "ATTRIBUTES" } } }]
+        })
+    }
+
+    fn normalize(doc: &Value) -> Result<Option<Vec<u8>>> {
+        normalize_glb(&join(doc, &zero_stream()).unwrap())
+    }
+
+    #[test]
+    fn hostile_meshopt_view_sizes_are_errors() {
+        let ok = normalize(&meshopt_doc(ZEROS as u64, 4, 4 * ZEROS as u64)).unwrap().unwrap();
+        let (json, bin) = split(&ok).unwrap();
+        assert_eq!(bin, vec![0u8; 4 * ZEROS]);
+        assert!(json["bufferViews"][0].get("extensions").is_none());
+
+        // `count * byteStride` wraps `usize` (to 0, and to the view's size)
+        for (count, stride, len) in [(1u64 << 62, 4, 0), ((1 << 62) + 512, 4, 2048)] {
+            let err = normalize(&meshopt_doc(count, stride, len)).unwrap_err();
+            assert!(err.to_string().contains("count"), "{err}");
+        }
+        // huge but not wrapping, and consistent with its view: no 27-byte
+        // stream encodes it, so nothing that size is allocated
+        for count in [1u64 << 30, 1 << 40, 27 * 256 + 1] {
+            let err = normalize(&meshopt_doc(count, 4, count * 4)).unwrap_err();
+            assert!(format!("{err:#}").contains("cannot come from"), "{err:#}");
+        }
+        // the view disagrees with `count * byteStride`, either way
+        for len in [4 * ZEROS as u64 - 4, 4 * ZEROS as u64 + 4, 0] {
+            let err = normalize(&meshopt_doc(ZEROS as u64, 4, len)).unwrap_err();
+            assert!(err.to_string().contains("view says"), "{err}");
+        }
+        // an offset whose end wraps, compressed and plain
+        let mut doc = meshopt_doc(ZEROS as u64, 4, 4 * ZEROS as u64);
+        doc["bufferViews"][0]["extensions"]["EXT_meshopt_compression"]["byteOffset"] =
+            json!(u64::MAX - 3);
+        assert!(normalize(&doc).is_err());
+        doc["bufferViews"][0] =
+            json!({ "buffer": 0, "byteOffset": u64::MAX - 3, "byteLength": 27 });
+        assert!(normalize(&doc).is_err());
     }
 }
