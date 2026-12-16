@@ -89,6 +89,16 @@ jobs:
                   CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
               run: |
                   export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
+                  # The runner has no GPU.  Left to itself Chrome tries a
+                  # hardware context first and only sometimes falls back, so
+                  # `get_context("webgl2")` came back null on roughly one run
+                  # in four and `builtin_shaders_compile_under_webgl` failed
+                  # before compiling anything.  Ask for SwiftShader outright.
+                  # CI only: the file is written here, not committed, so a
+                  # dev host keeps its hardware GPU.  wasm-bindgen-test-runner
+                  # reads `webdriver.json` from the test's cwd (the package
+                  # dir) and adds its own `headless` args to these.
+                  echo '{"goog:chromeOptions":{"args":["--use-angle=swiftshader","--enable-unsafe-swiftshader"]}}' > crates/classic-guest/webdriver.json
                   cargo test --target wasm32-unknown-unknown -p classic-guest --test web
 
     golden:
