@@ -2185,6 +2185,41 @@ fn an_unreachable_pose_is_refused() {
 }
 
 #[test]
+fn a_runaway_speed_or_turn_rate_plans_at_a_bounded_radius() {
+    use classic_core::pathfinder::MAX_TURN_RADIUS;
+    let mut engine = engine_with_rover();
+    let ve = engine.names["rover"];
+    let speed = engine.world.get::<&IsoVehicle>(ve).unwrap().speed;
+    // a speed that is not a speed is refused, and the old one kept
+    for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -1.0] {
+        assert!(!engine.vehicle_set_speed("rover", bad), "{bad}");
+        assert_eq!(engine.world.get::<&IsoVehicle>(ve).unwrap().speed, speed);
+    }
+    assert!(!engine.vehicle_set_speed("nope", 1.0));
+    assert!(engine.vehicle_set_speed("rover", 0.0), "stopped is a speed");
+    // finite but absurd: the radius (`speed / turn_rate`) was unbounded, and
+    // the search sampled its arcs every 0.1 tile
+    assert!(engine.vehicle_set_speed("rover", 1e12));
+    assert_eq!(
+        super::control::pose_turn_radius(&engine.world.get::<&IsoVehicle>(ve).unwrap()),
+        MAX_TURN_RADIUS
+    );
+    let t = std::time::Instant::now();
+    let poll = goto_pose_sync(&mut engine, 32.5, 24.5, 180.0);
+    assert!(!matches!(poll, VehicleGotoPoll::Pending), "a route or no path");
+    assert!(t.elapsed().as_secs() < 30, "the search returns: {:?}", t.elapsed());
+    // a def turn rate at or near zero (or NaN) plans at the maximum too
+    assert!(engine.vehicle_set_speed("rover", speed));
+    for rate in [0.0, 1e-9, -1.0, f32::NAN] {
+        let mut v = engine.world.get::<&mut IsoVehicle>(ve).unwrap();
+        v.turn_rate = rate;
+        assert_eq!(super::control::pose_turn_radius(&v), MAX_TURN_RADIUS, "{rate}");
+    }
+    let poll = goto_pose_sync(&mut engine, 32.5, 24.5, 180.0);
+    assert!(!matches!(poll, VehicleGotoPoll::Pending), "a route or no path");
+}
+
+#[test]
 fn a_block_owner_drives_through_its_block_and_no_one_else_does() {
     // A wall across the map at x = 24, owned by `lrv`.
     let mut engine = engine_with_wide_body();

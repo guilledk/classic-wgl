@@ -360,9 +360,14 @@ impl Engine {
     /// Set a vehicle's forward speed (tiles per second), mutating its
     /// `IsoVehicle.speed` (e.g. slow a loaded LRV); the reverse speed is
     /// [`Self::vehicle_set_reverse_speed`].  Returns `false` for an unknown
-    /// vehicle.
+    /// vehicle, or a speed that is negative or not finite (the vehicle keeps
+    /// the speed it had: a pose route's turning radius is `speed /
+    /// turn_rate`).
     pub fn vehicle_set_speed(&mut self, name: &str, speed: f32) -> bool {
         let Some(&ve) = self.names.get(name) else { return false };
+        if !(speed.is_finite() && speed >= 0.0) {
+            return false;
+        }
         if let Ok(mut v) = self.world.get::<&mut IsoVehicle>(ve) {
             v.speed = speed;
             return true;
@@ -590,8 +595,16 @@ impl Engine {
 }
 
 /// The radius (tiles) a pose route plans `v`'s arcs at: the follower's own
-/// (`speed / turn_rate`), or the def's `turn_radius_m` when wider.
+/// (`speed / turn_rate`), or the def's `turn_radius_m` when wider; at least
+/// one tile, and at most the search's `MAX_TURN_RADIUS` (a turn rate at or
+/// near zero, or a NaN one, plans at that).
 pub(super) fn pose_turn_radius(v: &IsoVehicle) -> f32 {
     let own = v.speed / v.turn_rate.max(1e-3);
-    v.turn_radius.map_or(own, |r| r.max(own)).max(1.0)
+    let r = v.turn_radius.map_or(own, |r| r.max(own));
+    // a NaN radius is the minimum (`clamp` would pass it on)
+    if r.is_nan() {
+        1.0
+    } else {
+        r.clamp(1.0, classic_core::pathfinder::MAX_TURN_RADIUS)
+    }
 }

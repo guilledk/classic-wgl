@@ -17,7 +17,10 @@ mod oriented;
 mod pose;
 
 pub use oriented::{BodyRect, VehicleFootprint};
-pub use pose::{heading_index, pack_waypoint, unpack_waypoint, PoseGoal, PrimCache, REVERSE_FLAG};
+pub use pose::{
+    heading_index, pack_waypoint, unpack_waypoint, PoseGoal, PrimCache, MAX_TURN_RADIUS,
+    REVERSE_FLAG,
+};
 
 use alloc::collections::BinaryHeap;
 use alloc::vec;
