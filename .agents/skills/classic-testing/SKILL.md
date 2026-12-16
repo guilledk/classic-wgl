@@ -742,7 +742,10 @@ With no `--dist` it runs `trunk build --release` itself; with `--roms <dir>`
 when the file is there, and `--rom roms/<name>.rom` boots a ROM from it by
 relative URL.  The page loads with `?fixed_dt=<dt>&loader=visual&boot_log=1`
 (the loading screen a player sees, its boot events mirrored to the console)
-(`--query k=v` adds or overrides parameters).  A script is one step per line:
+(`--query k=v` adds or overrides parameters).  A script is one step per line;
+a `#` at the start of a line or after a space starts a comment (inside a
+token, as in `querySelector('#hud')`, it is text; `\#` writes a literal one
+after a space):
 
 ```text
 wait-log classic-demo initialized 120   # a console line containing the text (| = or)
@@ -750,10 +753,16 @@ wait-log rocket down 180
 wait-frames 10                          # rendered frames, counted in the page
 click 1028 428                          # move, press, release, two frames apart
 key d KeyD 30                           # hold for 30 frames (`0.8s`: 0.8 s of wall time)
-move 760 600 / wheel 640 360 -120 / sleep 1.5 / eval <js>
+move 760 600
+wheel 640 360 -120
+sleep 1.5
+eval document.title                     # any JS expression; its value lands in console.log
 throttle 6                              # CDP CPU throttling: a 6x slower device
 shot td01                               # -> td01.png, a tile on sheet.jpg
 ```
+
+A wait (`sleep`, a `wait-log` timeout, a `key` hold in seconds, `--timeout`)
+is 0 to 86400 seconds; anything else is a script error.
 
 The run fails on any console `error:` / exception / `boot failed` / panic
 (a static host's `favicon.ico` 404 is always allowed; `--allow-error <regex>`
