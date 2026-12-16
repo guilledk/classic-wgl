@@ -522,6 +522,53 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   of `u32::MAX.to_le_bytes()`: glow's web path views `UNSIGNED_INT` data
   through a `*const u32`, which an align-1 `[u8; 4]` does not guarantee
   (#202).
+- A guest could hang the host with a huge heading: the vehicle angle wrap
+  (`wrap_pi`) subtracted `2π` in a loop, which never ends past about 2^27
+  rad in `f32`, and `vehicle_face`, `vehicle_goto_pose` and
+  `vehicle_aim_angles` only refused non-finite headings.  The wrap is now
+  one `rem_euclid` step with the same results in `[-π, π]`, and a
+  non-finite angle wraps to `0` (#202).
+- A tilt axis with `min_deg > max_deg` (a sheet's `{"levels": 3,
+  "max_deg": -10}`) or a NaN bound panicked in `f32::clamp`: on the first
+  `sprite_pose`, or every frame for a vehicle layer.  The clamp
+  (`AngleAxis::clamp`) takes the bounds in order, `FrameTable::validate`
+  reports a tilt axis that is inverted or not finite, and `sprite_pose`
+  poses over no more directions than the table has frames instead of
+  allocating `axes.directions` anchors.  Valid sheets and defs draw as
+  before, and a table that fails validation is still registered (#202).
+- A guest could exhaust host memory through a pose route's turning radius
+  (`speed / turn_rate`): `vehicle_set_speed` stored any `f32` and the pose
+  search sampled its arcs at any radius.  The search holds the radius to
+  `MAX_TURN_RADIUS` (64 tiles, in `classic-pathfinder`, so the web Worker
+  too), `pose_turn_radius` to the same (a turn rate at or near zero), and
+  `vehicle_set_speed` refuses a negative or non-finite speed, returning
+  `0` and keeping the old one (#202).
+- A panic in one path search ended the native pathfinder thread, and every
+  later request polled pending for good.  The search's panic is contained
+  (`Job::panicked`, the job queue's one `catch_unwind`): that request polls
+  "no path" and the worker carries on, in the synchronous mode too.  The
+  web Worker replies "no route" for a search its wasm traps in instead of
+  going silent (#202).
+- A vehicle route searched before `set_vehicle_block` or a block owner
+  change was installed across the new block, and a re-plan toward an old
+  goal could replace a newer command's route.  `vehicle_goto_poll` checks
+  a route requested before a block change against the blocks as they are
+  and searches again (same request id, pending meanwhile) when they cut
+  it; a request the vehicle has since superseded polls "no path" and
+  installs nothing; and a cut route is not re-planned to its old goal
+  while a newer request is in flight (#202).
+- `cargo xtask capture native --frames 1` wrote nothing and exited 0 (the
+  engine read `CLASSIC_GOLDEN_PNG=1` as the pixel-golden mode): the frame
+  list is passed comma-terminated and the run fails when a requested frame
+  was not written.  `capture web` kills Chromium's process group and
+  removes its profile dir on every return and panic (a `Drop` guard; a
+  signal that kills xtask itself is not covered), rejects a negative, NaN
+  or infinite wait in a script (`wait-log foo -1`, `sleep nan`, `key a a
+  -1s`) instead of panicking, and strips trailing ` # comments` from
+  script lines, as the `classic-testing` example uses them (#202).
+- A texture that is not resident when drawn is reported once per name at
+  `warn` instead of `debug`: a texture that never arrives was an invisible
+  sprite with nothing in the default log (#202).
 
 - The visual boot loader could panic the web build with `texture
   'lunar-common::lunar-common_atlas_2' not found` (in
