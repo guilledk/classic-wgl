@@ -6,10 +6,10 @@
     "assets_hash": "a96067139453ce366f33f677ec9fa66057902c3de3314600eef9437c66884b9d"
   },
   "lunar-common": {
-    "size": 6069432,
-    "sha256": "e1da9ce642005f5bb58a5599490d9b2c79795f3b1218992ace94f5dccf6911f2",
+    "size": 6069525,
+    "sha256": "bf7ced5faa84a1fa7ad8a2b941fc603126e496b3c830d86a823ab486cb981223",
     "version": "0.1.2",
-    "assets_hash": "98b514cfb07acdc6d83a1e87589d27ad810f1a158eec4d4583d5a64b895bd84d"
+    "assets_hash": "7cc361461833d8f233a679dbad5fd6cbe3ada10be883cb4095569403e1bcdb0c"
   },
   "demo": {
     "size": 879077,
@@ -36,8 +36,8 @@
     "assets_hash": "dd4221394174cc2f8f0ccff2ef90a322c03c83b9738dbd716f8b3a76b02ab28b"
   },
   "fxtest": {
-    "size": 2242,
-    "sha256": "2bcfcd31073a47a8c46a4b4fe0e212cc76199c2ef3ad7d6191a34b8afef27d52",
+    "size": 2274,
+    "sha256": "4d3cf3e9cb3077a6f8070e45e96646040ef1ba83780da6168f9a4f19b24d03c6",
     "version": "0.1.1",
     "assets_hash": "dd257101e176a186257c2f8f895978f0fbe2d946f13fc67a4c5eb0902ed4c7a6"
   }
