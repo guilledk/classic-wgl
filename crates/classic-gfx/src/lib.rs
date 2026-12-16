@@ -440,14 +440,17 @@ impl Gfx {
     }
 
     /// The texture `name`, or `None` when it is not resident (yet): the caller
-    /// skips that draw.  Each missing name is logged once, at debug level, and
-    /// every skip is counted ([`Gfx::missing_texture_skips`]).
+    /// skips that draw.  Each missing name is logged once, as a warning (a
+    /// texture that never arrives is otherwise an invisible sprite with
+    /// nothing in the log at the default level; once per name, so it cannot
+    /// repeat per frame), and every skip is counted
+    /// ([`Gfx::missing_texture_skips`]).
     pub fn texture_or_skip(&self, name: &str) -> Option<&GlTexture> {
         let t = self.textures.get(name);
         if t.is_none() {
             self.missing_texture_skips.set(self.missing_texture_skips.get() + 1);
             if self.missing_textures.borrow_mut().insert(name.to_string()) {
-                log::debug!("texture '{name}' is not resident: skipping its draws");
+                log::warn!("texture '{name}' is not resident: skipping its draws");
             }
         }
         t
