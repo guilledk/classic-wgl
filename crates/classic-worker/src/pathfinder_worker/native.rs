@@ -226,6 +226,32 @@ mod tests {
         assert_ne!(worker.poll_path(0), PathPoll::Pending);
     }
 
+    #[test]
+    fn a_panicking_search_reports_no_path_and_the_worker_carries_on() {
+        // Threaded, the panic used to end the worker thread: its request and
+        // every later one polled `Pending` for good.  Both modes run the job
+        // through the same `JobQueue` code.
+        for mut worker in [
+            PathfinderWorker::new(open_snapshot(5, 5)),
+            PathfinderWorker::new_synchronous(open_snapshot(5, 5)),
+        ] {
+            worker.queue.submit(1, PathJob::Panic);
+            worker.request_path(2, (0, 0), (4, 4));
+            assert_eq!(poll_until(&mut worker, 1), PathPoll::NoPath, "the failed request");
+            match poll_until(&mut worker, 2) {
+                PathPoll::Path(path) => assert_eq!(path.last(), Some(&(4, 4))),
+                other => panic!("expected a path after the panic, got {other:?}"),
+            }
+            // the state survives too: a snapshot update and another search
+            worker.set_snapshot(open_snapshot(3, 3));
+            worker.queue.submit(3, PathJob::Panic);
+            worker.request_path(4, (0, 0), (2, 2));
+            worker.join();
+            assert_eq!(worker.poll_path(3), PathPoll::NoPath);
+            assert_eq!(worker.poll_path(4), PathPoll::Path(vec![(0, 0), (1, 1), (2, 2)]));
+        }
+    }
+
     fn tile_m() -> f32 {
         45.0 / 64.0
     }

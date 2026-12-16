@@ -55,8 +55,17 @@ pub enum VehicleSnapshot {
 
 /// A pathfinding job run against a [`PathfinderState`].
 pub(crate) enum PathJob {
-    Find { from: GridCell, to: GridCell },
-    FindVehicle { query: VehiclePathQuery, snapshot: VehicleSnapshot },
+    Find {
+        from: GridCell,
+        to: GridCell,
+    },
+    FindVehicle {
+        query: VehiclePathQuery,
+        snapshot: VehicleSnapshot,
+    },
+    /// A search that panics.
+    #[cfg(test)]
+    Panic,
 }
 
 impl Job for PathJob {
@@ -73,6 +82,8 @@ impl Job for PathJob {
                     "vehicle pose"
                 }
                 PathJob::FindVehicle { .. } => "vehicle",
+                #[cfg(test)]
+                PathJob::Panic => "",
                 PathJob::Find { .. } => "",
             },
         );
@@ -87,6 +98,15 @@ impl Job for PathJob {
             );
         }
         out
+    }
+
+    /// A search that panicked found no path: the request polls `NoPath` and
+    /// the worker takes the next one, instead of every later request polling
+    /// `Pending` for good.  A search only reads the snapshots, and each cache
+    /// of the state (the slope grid, the pose primitives) is replaced whole
+    /// once built, so an unwound search leaves the state as it found it.
+    fn panicked() -> Option<Self::Output> {
+        Some(None)
     }
 }
 
@@ -151,6 +171,8 @@ impl PathJob {
                 )
             }
             PathJob::FindVehicle { snapshot: VehicleSnapshot::Fresh(None), .. } => None,
+            #[cfg(test)]
+            PathJob::Panic => panic!("a search panicked (test)"),
         }
     }
 }
