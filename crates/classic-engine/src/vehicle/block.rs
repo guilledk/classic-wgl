@@ -112,69 +112,84 @@ impl Engine {
     /// Re-share the vehicle snapshot and re-plan the routes the change cut.
     /// The humanoid nav grid never sees vehicle blocks, so it is left alone.
     fn vehicle_blocks_changed(&mut self) {
+        self.vehicle_blocks_gen += 1;
         let obstacles = self.compute_nav_obstacles();
         self.share_vehicle_nav_snapshot(&obstacles);
         self.replan_cut_vehicle_routes();
+    }
+
+    /// Whether `route` (from where the vehicle stands; a pose route with its
+    /// segments' `gears`) is clear on `vehicle`'s vehicle blocking grid as it
+    /// is now: the shared one, with the blocks other vehicles own closed on
+    /// top (copied only then).  Clear when there is no grid to check on.
+    fn route_clear_for(
+        &self,
+        vehicle: &str,
+        footprint: &classic_core::pathfinder::VehicleFootprint,
+        route: &[(i32, i32)],
+        gears: Option<&[bool]>,
+    ) -> bool {
+        let snap = &self.vehicle_nav_snapshot;
+        let (sx, sy) = (snap.size_x, snap.size_y);
+        if snap.structural.len() != (sx * sy) as usize {
+            return true;
+        }
+        let closed = self.closed_vehicle_blocks(vehicle);
+        let view = (!closed.is_empty()).then(|| {
+            let mut grid = snap.structural.clone();
+            classic_core::pathfinder::stamp_rects(&mut grid, sx, sy, &closed);
+            grid
+        });
+        let grid = view.as_deref().unwrap_or(snap.structural.as_slice());
+        match gears {
+            // a pose route is checked along the chords it drives, in gear
+            Some(gears) => {
+                classic_core::pathfinder::route_clear_pose(grid, sx, sy, route, gears, footprint)
+            }
+            None => classic_core::pathfinder::route_clear(grid, sx, sy, route, footprint),
+        }
+    }
+
+    /// Whether a route just searched for vehicle `ve` (not installed yet;
+    /// `gears` for a pose route) is clear on its blocking grid as it is now:
+    /// [`Engine::vehicle_goto_poll`]'s check of a route requested before a
+    /// vehicle block change.
+    pub(crate) fn vehicle_route_clear(
+        &self,
+        ve: hecs::Entity,
+        path: &[[i32; 2]],
+        gears: Option<&[bool]>,
+    ) -> bool {
+        let Ok(v) = self.world.get::<&IsoVehicle>(ve) else { return true };
+        let route: Vec<(i32, i32)> = path.iter().map(|c| (c[0], c[1])).collect();
+        self.route_clear_for(&self.debug_name(ve), &search_footprint(&v), &route, gears)
     }
 
     /// Stop every vehicle whose remaining route (from the waypoint it left)
     /// is no longer clear on its vehicle blocking grid (the shared one, with
     /// the blocks other vehicles own closed on top), and submit a fresh
     /// search to its goal, polled by [`Engine::poll_vehicle_replans`].  An
-    /// airborne vehicle (which takes no goto) just stops.
+    /// airborne vehicle (which takes no goto) just stops, and so does one
+    /// with a newer route request in flight: that request is its goal now,
+    /// and its route is checked when it arrives.
     fn replan_cut_vehicle_routes(&mut self) {
-        let snap = std::sync::Arc::clone(&self.vehicle_nav_snapshot);
-        let (sx, sy) = (snap.size_x, snap.size_y);
-        if snap.structural.len() != (sx * sy) as usize {
-            return;
-        }
-        // a vehicle's view: the shared grid, copied only when other
-        // vehicles' blocks close more of it
-        let views: std::collections::HashMap<hecs::Entity, Vec<i32>> = self
-            .world
-            .query::<&IsoVehicle>()
-            .iter()
-            .filter(|(_, v)| v.path_idx < v.path.len())
-            .filter_map(|(e, _)| {
-                let closed = self.closed_vehicle_blocks(&self.debug_name(e));
-                (!closed.is_empty()).then(|| {
-                    let mut grid = snap.structural.clone();
-                    classic_core::pathfinder::stamp_rects(&mut grid, sx, sy, &closed);
-                    (e, grid)
-                })
-            })
-            .collect();
         let cut: Vec<(hecs::Entity, (i32, i32), Option<f32>)> = self
             .world
             .query::<&IsoVehicle>()
             .iter()
             .filter_map(|(e, v)| {
-                let grid = views.get(&e).map_or(snap.structural.as_slice(), Vec::as_slice);
                 if v.path_idx >= v.path.len() {
                     return None;
                 }
                 let from = v.path_idx.saturating_sub(1);
                 let route: Vec<(i32, i32)> = v.path[from..].iter().map(|c| (c[0], c[1])).collect();
-                // a pose route is checked along the chords it drives, in gear
                 let pose = v.path_reverse.len() == v.path.len();
-                let clear = if pose {
-                    classic_core::pathfinder::route_clear_pose(
-                        grid,
-                        sx,
-                        sy,
-                        &route,
-                        &v.path_reverse[from..],
-                        &search_footprint(v),
-                    )
-                } else {
-                    classic_core::pathfinder::route_clear(
-                        grid,
-                        sx,
-                        sy,
-                        &route,
-                        &search_footprint(v),
-                    )
-                };
+                let clear = self.route_clear_for(
+                    &self.debug_name(e),
+                    &search_footprint(v),
+                    &route,
+                    pose.then(|| &v.path_reverse[from..]),
+                );
                 let goal = *route.last()?;
                 (!clear).then_some((e, goal, v.goal_heading.filter(|_| pose)))
             })
@@ -187,6 +202,13 @@ impl Engine {
                 v.goal_heading = None;
             }
             let name = self.debug_name(ve);
+            if self.vehicle_goto_latest.contains_key(&ve) {
+                classic_core::cl_info!(
+                    classic_core::instrument::Chan::Path,
+                    "vehicle block cut {name}'s route: a newer request is in flight"
+                );
+                continue;
+            }
             classic_core::cl_info!(
                 classic_core::instrument::Chan::Path,
                 "vehicle block cut {name}'s route: re-planning to {goal:?}"

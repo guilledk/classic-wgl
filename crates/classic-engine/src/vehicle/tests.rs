@@ -2304,6 +2304,105 @@ fn losing_a_blocks_ownership_replans_the_route_through_it() {
     );
 }
 
+/// Whether `lrv`'s installed route is clear on the shared vehicle grid.
+fn installed_route_clear(engine: &Engine) -> bool {
+    let v = engine.world.get::<&IsoVehicle>(engine.names["lrv"]).unwrap();
+    let cells: Vec<(i32, i32)> = v.path.iter().map(|c| (c[0], c[1])).collect();
+    let snap = &engine.vehicle_nav_snapshot;
+    classic_core::pathfinder::route_clear(&snap.structural, 48, 48, &cells, &search_footprint(&v))
+}
+
+#[test]
+fn a_route_searched_before_a_block_is_checked_when_it_is_installed() {
+    let mut engine = engine_with_wide_body();
+    engine.set_synchronous_workers(true);
+    let ve = engine.names["lrv"];
+    // searched on the open map (the straight row 10), not polled yet
+    let VehicleGotoSubmit::Submitted(id) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    // a wall across that route, with a way round to the south
+    engine.set_vehicle_block(1, &[[30, 0, 30, 20]]);
+    let VehicleGotoPoll::Accepted(path) = engine.vehicle_goto_poll(id) else {
+        panic!("searched again, round the wall");
+    };
+    assert_eq!(path.last(), Some(&[40, 10]));
+    assert!(path.iter().any(|c| c[1] > 20), "round the wall, not through it: {path:?}");
+    assert_eq!(engine.world.get::<&IsoVehicle>(ve).unwrap().path, path);
+    assert!(installed_route_clear(&engine));
+    assert!(matches!(engine.vehicle_goto_poll(id), VehicleGotoPoll::Pending), "taken once");
+
+    // no way round: the stale route is refused, not installed
+    assert!(engine.vehicle_stop("lrv"));
+    engine.clear_vehicle_block(1);
+    let VehicleGotoSubmit::Submitted(id) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    engine.set_vehicle_block(1, &[[30, 0, 30, 47]]);
+    assert!(matches!(engine.vehicle_goto_poll(id), VehicleGotoPoll::NoPath));
+    assert!(engine.world.get::<&IsoVehicle>(ve).unwrap().path.is_empty());
+
+    // an owner change cuts a route the same way: searched through the wall
+    // while `lrv` owned it, installed after it was given away
+    assert!(engine.spawn_vehicle("lrv", "other", 5.5, 30.5));
+    assert!(engine.set_vehicle_block_owner(1, Some("lrv")));
+    let VehicleGotoSubmit::Submitted(id) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    assert!(engine.set_vehicle_block_owner(1, Some("other")));
+    assert!(matches!(engine.vehicle_goto_poll(id), VehicleGotoPoll::NoPath));
+    assert!(engine.world.get::<&IsoVehicle>(ve).unwrap().path.is_empty());
+
+    // a block change the route is clear of installs it as it came
+    assert!(engine.set_vehicle_block_owner(1, Some("lrv")));
+    let VehicleGotoSubmit::Submitted(id) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    engine.set_vehicle_block(2, &[[10, 40, 12, 42]]);
+    let VehicleGotoPoll::Accepted(path) = engine.vehicle_goto_poll(id) else { panic!() };
+    assert!(path.iter().all(|c| c[1] == 10), "the straight route: {path:?}");
+}
+
+#[test]
+fn a_superseded_route_request_is_dropped() {
+    let mut engine = engine_with_wide_body();
+    engine.set_synchronous_workers(true);
+    let ve = engine.names["lrv"];
+    let goal = |engine: &Engine| engine.world.get::<&IsoVehicle>(ve).unwrap().path.last().copied();
+    // two commands, answered in either order: the later one is the route
+    let VehicleGotoSubmit::Submitted(old) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    let VehicleGotoSubmit::Submitted(new) = engine.vehicle_goto("lrv", 20, 30) else { panic!() };
+    assert!(matches!(engine.vehicle_goto_poll(old), VehicleGotoPoll::NoPath), "superseded");
+    assert_eq!(goal(&engine), None, "nothing installed for it");
+    assert!(matches!(engine.vehicle_goto_poll(new), VehicleGotoPoll::Accepted(_)));
+    assert_eq!(goal(&engine), Some([20, 30]));
+    let VehicleGotoSubmit::Submitted(old) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    let VehicleGotoSubmit::Submitted(new) = engine.vehicle_goto("lrv", 20, 40) else { panic!() };
+    assert!(matches!(engine.vehicle_goto_poll(new), VehicleGotoPoll::Accepted(_)));
+    assert!(matches!(engine.vehicle_goto_poll(old), VehicleGotoPoll::NoPath), "answered late");
+    assert_eq!(goal(&engine), Some([20, 40]));
+
+    // Driving to (40, 10), a new command to (20, 30) is in flight when a
+    // wall cuts the old route.  The re-plan toward the OLD goal used to get
+    // the later id and, auto-polled, overwrite the new command's route.
+    assert!(engine.vehicle_teleport("lrv", 5.5, 10.5));
+    assert!(matches!(goto_sync(&mut engine, "lrv", 40, 10), VehicleGotoPoll::Accepted(_)));
+    let VehicleGotoSubmit::Submitted(new) = engine.vehicle_goto("lrv", 20, 30) else { panic!() };
+    engine.set_vehicle_block(1, &[[30, 0, 30, 20]]);
+    assert_eq!(goal(&engine), None, "the cut route is dropped");
+    assert!(matches!(engine.vehicle_goto_poll(new), VehicleGotoPoll::Accepted(_)));
+    for _ in 0..3 {
+        engine.time.delta = 1.0 / 60.0;
+        engine.update_vehicles();
+    }
+    assert_eq!(goal(&engine), Some([20, 30]), "the newer command stands");
+    assert!(installed_route_clear(&engine));
+
+    // a re-plan in flight is superseded by a command like any request
+    assert!(engine.vehicle_teleport("lrv", 5.5, 10.5));
+    engine.clear_vehicle_block(1);
+    assert!(matches!(goto_sync(&mut engine, "lrv", 40, 10), VehicleGotoPoll::Accepted(_)));
+    engine.set_vehicle_block(1, &[[30, 0, 30, 20]]);
+    assert!(matches!(goto_sync(&mut engine, "lrv", 20, 30), VehicleGotoPoll::Accepted(_)));
+    for _ in 0..3 {
+        engine.time.delta = 1.0 / 60.0;
+        engine.update_vehicles();
+    }
+    assert_eq!(goal(&engine), Some([20, 30]));
+}
+
 #[test]
 fn a_v1_vehicle_keeps_its_tilt_dead_zone() {
     // a v1 lrv baked at 3 pitch / roll levels (±20°: 10° half steps) on a
