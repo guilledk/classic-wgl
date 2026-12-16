@@ -235,6 +235,30 @@ impl AngleAxis {
         self.min_deg.unwrap_or(-self.max_deg)
     }
 
+    /// `angle_rad` held to the axis' range (radians).  Total, where
+    /// `f32::clamp` panics: an inverted axis (`min_deg > max_deg`) clamps to
+    /// the same range with its bounds in order, and a NaN bound leaves the
+    /// other one as the whole range (`0` when both are).
+    pub fn clamp(&self, angle_rad: f32) -> f32 {
+        let (lo, hi) = (self.min().to_radians(), self.max_deg.to_radians());
+        if lo <= hi {
+            angle_rad.clamp(lo, hi)
+        } else if hi < lo {
+            angle_rad.clamp(hi, lo)
+        } else if lo.is_nan() && hi.is_nan() {
+            0.0
+        } else if lo.is_nan() {
+            hi
+        } else {
+            lo
+        }
+    }
+
+    /// Whether the bounds are finite and in order (`min_deg <= max_deg`).
+    pub fn is_ordered(&self) -> bool {
+        self.max_deg.is_finite() && self.min().is_finite() && self.min() <= self.max_deg
+    }
+
     /// Frame count along this axis (at least 1).
     pub fn count(&self) -> u32 {
         self.levels.max(1)
@@ -611,13 +635,10 @@ pub fn pick_tilt(
         return TiltPick { pitch: pi, roll: ri, drawn: baked, residual: [0.0; 3] };
     }
     let clamp = |ax: Option<AngleAxis>, a: f32| {
-        let (lo, hi) =
-            ax.map_or((-TILT_WARP_MAX_DEG, TILT_WARP_MAX_DEG), |ax| (ax.min(), ax.max_deg));
-        if a.is_finite() {
-            a.clamp(lo.to_radians(), hi.to_radians())
-        } else {
-            0.0
+        if !a.is_finite() {
+            return 0.0;
         }
+        ax.unwrap_or(AngleAxis::symmetric(1, TILT_WARP_MAX_DEG)).clamp(a)
     };
     let drawn = (clamp(pitch_axis, pitch), clamp(roll_axis, roll));
     let residual = tilt_residual(heading, drawn.0, drawn.1, baked.0, baked.1);

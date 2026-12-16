@@ -401,7 +401,7 @@ impl Engine {
                     let dz = terrain.ground(px, py) - z_turret;
                     let elev = dz.atan2(dist_m.max(1e-3));
                     s.pitch = match l.pitch {
-                        Some(ax) => elev.clamp(ax.min().to_radians(), ax.max_deg.to_radians()),
+                        Some(ax) => ax.clamp(elev),
                         None => 0.0,
                     };
                 }
@@ -622,7 +622,7 @@ impl Engine {
             s.yaw_target = wrap_pi(yaw_deg.to_radians());
             let pitch = pitch_deg.to_radians();
             s.pitch = match def.layers.get(s.def_index).and_then(|l| l.pitch) {
-                Some(ax) => pitch.clamp(ax.min().to_radians(), ax.max_deg.to_radians()),
+                Some(ax) => ax.clamp(pitch),
                 None => 0.0,
             };
         })

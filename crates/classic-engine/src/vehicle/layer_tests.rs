@@ -275,6 +275,38 @@ fn vehicle_face_pivots_in_place_or_snaps() {
 }
 
 #[test]
+fn an_inverted_layer_tilt_axis_never_panics() {
+    // `{"levels": 3, "max_deg": -10}` on the hull (its sheet warps tilt) and
+    // on the turret: `apply_layers` clamps to each range every frame.
+    let mut def = tank_def();
+    let inverted = classic_core::vehicle_def::AngleAxis::symmetric(3, -10.0);
+    for l in def.layers.iter_mut().filter(|l| matches!(l.kind, LayerKind::Hull | LayerKind::Turret))
+    {
+        l.pitch = Some(inverted);
+    }
+    assert!(def.validate().is_err(), "reported, and registered all the same");
+    let mut engine = Engine::new_for_test();
+    let tm =
+        engine.world.spawn((super::tests::flat_tilemap_pub(24, 24), Role::new(RoleKind::Tilemap)));
+    engine.names.insert("tilemap".into(), tm);
+    engine.vehicles.insert("tank".into(), def);
+    tables(&mut engine);
+    let hull = engine.frame_tables.get_mut("tankHull").unwrap();
+    (hull.dir_interp, hull.tilt_interp) = (true, true);
+    assert!(engine.spawn_vehicle("tank", "tank", 8.0, 8.0));
+    let tank = engine.names["tank"];
+    engine.world.get::<&mut IsoVehicle>(tank).unwrap().pitch = 0.4;
+    assert!(engine.vehicle_aim("tank", 14.0, 9.0));
+    engine.time.delta = 0.1;
+    engine.update_vehicles();
+    assert!(engine.vehicle_aim_angles("tank", 30.0, 45.0));
+    engine.update_vehicles();
+    let v = engine.world.get::<&IsoVehicle>(tank).unwrap();
+    let turret = v.layers.iter().find(|s| s.name == "turret").unwrap();
+    assert!((turret.pitch - 10f32.to_radians()).abs() < 1e-6, "held to the range, in order");
+}
+
+#[test]
 fn vehicle_reverse_to_backs_straight_keeping_heading() {
     // The mule backing over a box: lined up East, the box 3 tiles behind.
     let mut engine = spawn_tank(8.0, 8.0);

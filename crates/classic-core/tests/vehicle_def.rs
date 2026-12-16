@@ -551,6 +551,81 @@ fn pick_tilt_snaps_or_warps_within_the_baked_range() {
 }
 
 #[test]
+fn an_inverted_or_nan_tilt_axis_never_panics() {
+    use classic_core::vehicle_def::{pick_tilt, third_tilt};
+    let deg = std::f32::consts::PI / 180.0;
+    // `{"levels": 3, "max_deg": -10}`: min_deg (+10) above max_deg.
+    let inverted: AngleAxis =
+        serde_json::from_value(serde_json::json!({ "levels": 3, "max_deg": -10 })).unwrap();
+    assert!(!inverted.is_ordered());
+    // `f32::clamp(lo, hi)` panics on `lo > hi`: the bounds are taken in order.
+    assert!((inverted.clamp(35.0 * deg) - 10.0 * deg).abs() < 1e-6);
+    assert!((inverted.clamp(-35.0 * deg) + 10.0 * deg).abs() < 1e-6);
+    assert_eq!(inverted.clamp(3.0 * deg), 3.0 * deg);
+    let nan = AngleAxis { levels: 3, max_deg: f32::NAN, min_deg: None };
+    let half = AngleAxis { levels: 3, max_deg: f32::NAN, min_deg: Some(-5.0) };
+    let inf = AngleAxis::symmetric(3, f32::INFINITY);
+    assert_eq!(nan.clamp(1.0), 0.0);
+    assert_eq!(half.clamp(1.0), -5.0 * deg);
+    assert_eq!(inf.clamp(1.0), 1.0);
+    for ax in [inverted, nan, half, inf] {
+        assert!(!ax.is_ordered());
+        for interp in [false, true] {
+            for a in [-1.0, 0.0, 0.1, 1.0, f32::NAN, f32::INFINITY] {
+                let pick = pick_tilt(Some(ax), Some(ax), 0.3, a, -a, interp);
+                assert!(pick.pitch < 3 && pick.roll < 3);
+                let _ = third_tilt(Some(ax), Some(ax), 0.3, &pick);
+            }
+        }
+    }
+    // An ordered axis clamps exactly as `f32::clamp` over its bounds did.
+    for ax in [
+        AngleAxis::symmetric(3, 20.0),
+        AngleAxis::symmetric(1, 0.0),
+        AngleAxis { levels: 4, max_deg: 25.0, min_deg: Some(-5.0) },
+    ] {
+        assert!(ax.is_ordered());
+        for i in -400..=400 {
+            let a = i as f32 * 0.005;
+            let want = a.clamp(ax.min().to_radians(), ax.max_deg.to_radians());
+            assert_eq!(ax.clamp(a).to_bits(), want.to_bits());
+        }
+    }
+}
+
+#[test]
+fn frame_table_validate_reports_bad_tilt_axes() {
+    let table = |axes: SpriteAxes| -> FrameTable {
+        let frames: serde_json::Map<String, serde_json::Value> = (0..72)
+            .map(|i| (format!("box_{i}"), serde_json::json!({ "sheet": 0, "rect": [0, 0, 1, 1] })))
+            .collect();
+        let mut t: FrameTable = serde_json::from_value(serde_json::json!({
+            "version": 2, "frames": frames,
+            "sheets": [{ "name": "s", "src": "/s.png", "size": [4, 4] }]
+        }))
+        .unwrap();
+        t.axes = Some(axes);
+        t
+    };
+    let ok = AngleAxis::symmetric(3, 20.0);
+    let axes = |pitch, roll| SpriteAxes { directions: 8, pitch, roll };
+    table(axes(Some(ok), Some(ok))).validate(None).unwrap();
+    // one level over a zero range is in order
+    table(axes(Some(AngleAxis::symmetric(1, 0.0)), None)).validate(None).unwrap();
+    let inverted = AngleAxis::symmetric(3, -10.0);
+    let errs = table(axes(Some(inverted), Some(ok))).validate(None).unwrap_err();
+    assert_eq!(errs, ["axes: pitch needs finite min_deg <= max_deg"]);
+    let nan = AngleAxis { levels: 3, max_deg: 20.0, min_deg: Some(f32::NAN) };
+    let errs = table(axes(Some(ok), Some(nan))).validate(None).unwrap_err();
+    assert_eq!(errs, ["axes: roll needs finite min_deg <= max_deg"]);
+    let inf = AngleAxis::symmetric(3, f32::INFINITY);
+    assert!(table(axes(Some(inf), None)).validate(None).is_err());
+    // the direction count is checked against the supported set
+    let errs = table(SpriteAxes::directions(4_000_000_000)).validate(None).unwrap_err();
+    assert!(errs.join("\n").contains("directions 4000000000 not supported"), "{errs:?}");
+}
+
+#[test]
 fn third_tilt_steps_toward_a_far_drawn_tilt() {
     use classic_core::vehicle_def::{pick_tilt, third_tilt, tilt_residual};
     let deg = std::f32::consts::PI / 180.0;
