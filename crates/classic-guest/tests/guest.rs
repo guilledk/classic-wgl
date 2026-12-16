@@ -1979,6 +1979,43 @@ fn guest_vehicle_layer_imports_drive_layers() {
 }
 
 #[test]
+fn guest_huge_heading_returns() {
+    // A finite heading past 2^27 rad: the angle wrap used to loop for ever
+    // on it, hanging the host inside the import.
+    with_each_runtime(
+        r#"(module
+            (import "env" "vehicle_face" (func $face (param i32 i32 f64) (result i32)))
+            (import "env" "vehicle_aim_angles" (func $aa (param i32 i32 f64 f64) (result i32)))
+            (import "env" "vehicle_goto_pose" (func $pose (param i32 i32 f64 f64 f64) (result i32)))
+            (import "env" "set_pos" (func $sp (param i32 i32 f64 f64 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "tank")
+            (data (i32.const 80) "ok")
+            (func (export "update") (param f64)
+                (drop (call $pose (i32.const 0) (i32.const 4)
+                    (f64.const 2.5) (f64.const 2.5) (f64.const -1e30)))
+                (drop (call $sp (i32.const 80) (i32.const 2)
+                    (f64.convert_i32_s (call $face (i32.const 0) (i32.const 4) (f64.const 1e30)))
+                    (f64.convert_i32_s (call $aa (i32.const 0) (i32.const 4)
+                        (f64.const 1e30) (f64.const 0.0)))
+                    (f64.const 0.0)))))"#,
+        &GuestLimits::default(),
+        |rt| {
+            let mut engine = Engine::new_for_test();
+            spawn_test_tank(&mut engine);
+            engine.spawn_named("ok");
+            rt.update(&mut engine, 0.016).unwrap();
+            assert_eq!(engine.get_pos("ok"), Some((1.0, 1.0, 0.0)), "both accepted");
+            let v = engine.world.get::<&IsoVehicle>(engine.names["tank"]).unwrap();
+            let pi = std::f32::consts::PI;
+            assert!(v.face.is_some_and(|h| (-pi..=pi).contains(&h)), "{:?}", v.face);
+            let turret = v.layers.iter().find(|s| s.name == "turret").unwrap();
+            assert!((-pi..=pi).contains(&turret.yaw_target));
+        },
+    );
+}
+
+#[test]
 fn guest_vehicle_team_and_emissive_reach_every_part() {
     with_each_runtime(
         r#"(module

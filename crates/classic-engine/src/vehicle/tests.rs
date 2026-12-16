@@ -681,6 +681,39 @@ fn wrap_pi_bounds_angles() {
 }
 
 #[test]
+fn wrap_pi_is_total() {
+    use std::f32::consts::{PI, TAU};
+    // the boundary is kept as given, on both sides
+    assert_eq!(wrap_pi(PI), PI);
+    assert_eq!(wrap_pi(-PI), -PI);
+    assert_eq!(wrap_pi(1.25), 1.25);
+    assert_eq!(wrap_pi(-0.0).to_bits(), (-0.0f32).to_bits());
+    assert!((wrap_pi(PI + 0.5) - (0.5 - PI)).abs() < 1e-5);
+    assert!((wrap_pi(-PI - 0.5) - (PI - 0.5)).abs() < 1e-5);
+    assert!((wrap_pi(0.5 + 5.0 * TAU) - 0.5).abs() < 1e-4);
+    // the same angle as the subtract-in-a-loop wrap gave
+    for i in -2000..=2000 {
+        let a = i as f32 * 0.037;
+        let mut want = a;
+        while want > PI {
+            want -= TAU;
+        }
+        while want < -PI {
+            want += TAU;
+        }
+        assert!((wrap_pi(a) - want).abs() < 1e-4, "{a}: {} vs {want}", wrap_pi(a));
+    }
+    // past 2^27 rad `a - TAU == a`: these looped for ever
+    for a in [1e10f32, -1e10, 1e30, -1e30, f32::MAX, f32::MIN] {
+        let w = wrap_pi(a);
+        assert!((-PI..=PI).contains(&w), "{a} wrapped to {w}");
+    }
+    for a in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(wrap_pi(a), 0.0);
+    }
+}
+
+#[test]
 fn lerp_dir2_interpolates_between_frames() {
     let vals = [
         [0.0, 0.0],

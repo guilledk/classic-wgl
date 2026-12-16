@@ -80,16 +80,27 @@ pub(super) fn heading_to_dir(heading: f32, n: u32) -> u32 {
     classic_core::vehicle_def::heading_to_dir_n(heading, n)
 }
 
-/// Wrap an angle to `[-π, π]`.
+/// Wrap an angle to `[-π, π]`: an angle already there is returned as is
+/// (`±π` included), a larger one keeps its sign at the boundary (`3π` is
+/// `π`, `-3π` is `-π`).  Total: any magnitude wraps in one step (a
+/// subtract-`2π` loop never ends once `a - 2π == a`, past about `2²⁷`
+/// rad), and a non-finite angle is `0`.
 pub(super) fn wrap_pi(a: f32) -> f32 {
-    let mut a = a;
-    while a > std::f32::consts::PI {
-        a -= std::f32::consts::TAU;
+    use std::f32::consts::{PI, TAU};
+    if !a.is_finite() {
+        return 0.0;
     }
-    while a < -std::f32::consts::PI {
-        a += std::f32::consts::TAU;
+    if a.abs() <= PI {
+        return a;
     }
-    a
+    // `|a|` past `π`: `π` less its overshoot with the whole turns dropped,
+    // in `[-π, π]` (`rem_euclid` is in `[0, 2π]`)
+    let r = PI - (PI - a.abs()).rem_euclid(TAU);
+    if a < 0.0 {
+        -r
+    } else {
+        r
+    }
 }
 
 /// A per-direction table's entry for direction `dir`, wrapping on the
