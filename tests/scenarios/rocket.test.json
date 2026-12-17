@@ -16,7 +16,7 @@
         "region": [0, 0, 0, 0],
         "expected": 0.1,
         "log": "lunar::rocket",
-        "color": [0.039, 0.039, 0.047, 1.0],
+        "color": [0.145, 0.153, 0.173, 1.0],
         "offset": [4.0, -6.75]
       },
       {
@@ -24,10 +24,10 @@
         "region": [0, 0, 0, 0],
         "expected": 0.1,
         "log": "lunar::rocket",
-        "color": [0.722, 0.71, 0.741, 1.0],
+        "color": [1.0, 1.0, 1.0, 1.0],
         "offset": [10.25, -7.0]
       }
     ],
-    "log": "landed rocket stands on the pad: black base band + light body panel (needs CLASSIC_FIXED_DT=0.05, t=11s, touchdown ~t=10s)"
+    "log": "landed rocket stands on the landing pad, under its floodlights: dark base band + lit body panel (needs CLASSIC_FIXED_DT=0.05, t=11s, touchdown ~t=10s)"
   }
 ]

@@ -51,9 +51,8 @@ const LOCK_PATH: &str = "tests/golden/roms.lock.json";
 /// The ROMs shipped by `classic-roms`.  (`moon` is a resolve-time alias for
 /// `lunar` only — the desktop/web `rom_lookup`/`static_lookup` handle it — so it
 /// is not fetched here.)  `common` + `lunar-common` are the shared asset-only
-/// dependency ROMs the shipped scenes resolve at boot.  `lunar-buildings` joins
-/// this list (and `roms.lock.json`) when the landing window publishes it; until
-/// then the desktop table boots it from a local `CLASSIC_ROM_DIR` build.
+/// dependency ROMs the shipped scenes resolve at boot, and `lunar-buildings`
+/// (the landing pad and its crane) is the one `lunar` adds.
 const ROMS: &[(&str, &str)] = &[
     ("demo", "demo.rom"),
     ("lunar", "lunar.rom"),
@@ -61,6 +60,7 @@ const ROMS: &[(&str, &str)] = &[
     ("lighttest", "lighttest.rom"),
     ("common", "common.rom"),
     ("lunar-common", "lunar-common.rom"),
+    ("lunar-buildings", "lunar-buildings.rom"),
     ("fxtest", "fxtest.rom"),
 ];
 

@@ -6,10 +6,16 @@
     "assets_hash": "a96067139453ce366f33f677ec9fa66057902c3de3314600eef9437c66884b9d"
   },
   "lunar-common": {
-    "size": 38483146,
-    "sha256": "23f62e45bb4fe748849d1021e3e892480d349f77d24119a37d3c1c4c8f7234a1",
+    "size": 38483203,
+    "sha256": "dc67024deb7b89ba89058ecfd2ee72a2cf39f65c3d6df256f252858ab3169360",
     "version": "0.1.2",
     "assets_hash": "6b17f407c0f1ee00bb55ec6473058550005a67112174cd1af3286a6f32fda744"
+  },
+  "lunar-buildings": {
+    "size": 4793326,
+    "sha256": "d087ce26c4c80125d8ceeec1f385475e0fa4200765550404c44a22a3068bdc8e",
+    "version": "0.1.0",
+    "assets_hash": "ef74edb588b046041b1655658c4ee72e600cf9d854281636e04293dd8928cfc0"
   },
   "demo": {
     "size": 879077,
@@ -18,8 +24,8 @@
     "assets_hash": "af490fb850722720c655fc06f9b61ed1485603f4112201afae2371c434f03850"
   },
   "lunar": {
-    "size": 595950,
-    "sha256": "8cca8b0aa762a82ce72379d8f12041fa234d396601b16330aea0a0dad62cad9f",
+    "size": 610499,
+    "sha256": "b65ccabb5e232429cda008c9836b654ec96e2eb3485a3341f3bca52458dbc555",
     "version": "0.5.0",
     "assets_hash": "d80c0887a47f30a5c764db16d43abdbd83e862067f622c95f8ed3235f974035f"
   },

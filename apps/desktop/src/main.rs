@@ -56,11 +56,9 @@ fn boot_sink() -> (
 /// If a ROM isn't staged locally it is streamed from the CDN instead, so a
 /// fresh checkout downloads the ROM the same way the web build does.
 ///
-/// `lunar-buildings` (the lunar buildings: landing pad, crane; a dependency
-/// of `lunar` and `padtest`) is listed before it is published: it boots from
-/// a locally built copy in `CLASSIC_ROM_DIR`, and only reaches for the CDN
-/// (failing loudly until the landing window publishes it) when absent.  It
-/// joins `fetch-roms` / `roms.lock.json` when it is published.
+/// `lunar-buildings` (the lunar buildings: landing pad, crane) is a published
+/// dependency of `lunar` and `padtest`: `fetch-roms` stages it and
+/// `roms.lock.json` pins it like the other dependency ROMs.
 fn rom_lookup(dir: String) -> impl Fn(&str) -> Option<String> {
     move |name: &str| {
         let file: String = match name {
@@ -280,7 +278,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("classic-rom-lookup-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let lookup = rom_lookup(dir.to_string_lossy().into_owned());
-        // Not built locally (unpublished `lunar-buildings` included): the CDN.
+        // Not staged locally: the CDN.
         assert_eq!(
             lookup("lunar-buildings").as_deref(),
             Some("https://classic-roms.com/lunar-buildings.rom")
