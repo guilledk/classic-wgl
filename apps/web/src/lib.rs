@@ -5,10 +5,7 @@ use wasm_bindgen::prelude::*;
 /// ROMs are built by the `classic-roms` repo and published to a Cloudflare R2
 /// public bucket served at `classic-roms.com` (CORS-enabled).  `common` and
 /// `lunar-common` are the shared asset-only dependency ROMs the shipped scenes
-/// resolve at boot; `lunar-buildings` (landing pad, crane) is `lunar`'s.  Until
-/// the landing window publishes it, `roms.json` has no checksum for it and a
-/// boot that needs it fails loudly naming it (the web build has no local ROM
-/// directory).
+/// resolve at boot; `lunar-buildings` (landing pad, crane) is `lunar`'s.
 #[cfg(target_arch = "wasm32")]
 const ROM_URLS: &[(&str, &str)] = &[
     ("demo", "https://classic-roms.com/demo.rom"),

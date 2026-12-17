@@ -321,6 +321,13 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
 
 ### Changed
 
+- `cargo xtask fetch-roms` stages `lunar-buildings`, the landing pad and
+  crane ROM `lunar` depends on, now that classic-roms publishes it, and
+  `tests/golden/roms.lock.json` pins it.  The lunar trace golden is
+  re-baselined for the landing-pad scene (the pad and crane models, the
+  mule in place of the LRV), and the `rocket` scenario's two pixel
+  assertions expect the rocket lit by the pad's floodlights (#208).
+
 - Pose routes manoeuvre tighter.  The planner turns at the follower's
   own radius (`speed / turn_rate`, was 1.3× it), which the follower now
   holds by pursuing one radius ahead (was 1.5); it eases into a gear
