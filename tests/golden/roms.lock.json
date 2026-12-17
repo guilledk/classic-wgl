@@ -6,10 +6,10 @@
     "assets_hash": "a96067139453ce366f33f677ec9fa66057902c3de3314600eef9437c66884b9d"
   },
   "lunar-common": {
-    "size": 6069525,
-    "sha256": "bf7ced5faa84a1fa7ad8a2b941fc603126e496b3c830d86a823ab486cb981223",
+    "size": 38483146,
+    "sha256": "23f62e45bb4fe748849d1021e3e892480d349f77d24119a37d3c1c4c8f7234a1",
     "version": "0.1.2",
-    "assets_hash": "7cc361461833d8f233a679dbad5fd6cbe3ada10be883cb4095569403e1bcdb0c"
+    "assets_hash": "6b17f407c0f1ee00bb55ec6473058550005a67112174cd1af3286a6f32fda744"
   },
   "demo": {
     "size": 879077,
