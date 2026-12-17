@@ -22,7 +22,9 @@
 //! inline is decided once, when the queue is built.  [`JobQueue::run_all`]
 //! runs a batch and returns its outputs in submission order in every mode.
 
+use std::any::Any;
 use std::collections::HashMap;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{mpsc, Arc, Barrier, Mutex};
 
@@ -38,6 +40,23 @@ pub trait Job: Send + 'static {
 
     /// Run the job.
     fn run(self, state: &mut Self::State) -> Self::Output;
+
+    /// The result a job that panicked is reported with.  `Some`: the panic
+    /// is contained in every mode, the job's id polls this result, and the
+    /// queue (its thread and state) carries on; only for a job whose state
+    /// an unwound `run` leaves usable.  `None` (the default): a pool worker
+    /// drops the result and carries on, and otherwise the panic takes the
+    /// worker thread (threaded) or the caller (synchronous) with it.
+    fn panicked() -> Option<Self::Output> {
+        None
+    }
+}
+
+/// Run `job`, containing a panic: `Ok` with its output, or with
+/// [`Job::panicked`]'s when it has one, else `Err` with the panic to drop or
+/// resume.  The one place a job runs, in every mode.
+fn run_job<J: Job>(job: J, state: &mut J::State) -> Result<J::Output, Box<dyn Any + Send>> {
+    catch_unwind(AssertUnwindSafe(|| job.run(state))).or_else(|panic| J::panicked().ok_or(panic))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -69,7 +88,8 @@ enum Mode<J: Job> {
 /// Spawn one worker thread pulling commands off the shared queue.  With
 /// `catch_panics` a panicking job loses only its own result (pool workers own
 /// no meaningful state); otherwise it ends the thread, as the state it owns
-/// may be left inconsistent.
+/// may be left inconsistent.  A job with a [`Job::panicked`] result never
+/// gets that far: it is reported with it.
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn_worker<J: Job>(
     name: String,
@@ -81,21 +101,16 @@ fn spawn_worker<J: Job>(
 where
     J::State: Send,
 {
-    use std::panic::{catch_unwind, AssertUnwindSafe};
-
     crate::spawn_thread(name, move || loop {
         // The lock is released at the end of this statement, before the
         // command runs.
         let command = commands.lock().expect("job queue mutex poisoned").recv();
         match command {
             Ok(Command::Run(id, job)) => {
-                let output = if catch_panics {
-                    match catch_unwind(AssertUnwindSafe(|| job.run(&mut state))) {
-                        Ok(output) => output,
-                        Err(_) => continue,
-                    }
-                } else {
-                    job.run(&mut state)
+                let output = match run_job(job, &mut state) {
+                    Ok(output) => output,
+                    Err(_) if catch_panics => continue,
+                    Err(panic) => resume_unwind(panic),
                 };
                 let _ = results.send((id, output));
             }
@@ -150,7 +165,7 @@ impl<J: Job> JobQueue<J> {
                 let _ = tx.send(Command::Run(id, job));
             }
             Mode::Synchronous(state) => {
-                let output = job.run(state);
+                let output = run_job(job, state).unwrap_or_else(|panic| resume_unwind(panic));
                 self.results.insert(id, output);
             }
         }
@@ -335,5 +350,53 @@ mod tests {
             pool.run_all([Square(2), Square(u64::MAX)])
         }));
         assert!(run.is_err(), "run_all panics on a missing result");
+    }
+
+    /// Halves its input; panics on an odd one, which is reported as `None`.
+    struct Halve(u32);
+
+    impl Job for Halve {
+        type State = u32;
+        type Output = Option<u32>;
+        fn run(self, runs: &mut u32) -> Option<u32> {
+            *runs += 1;
+            assert_eq!(self.0 % 2, 0, "odd input");
+            Some(self.0 / 2 + *runs * 1000)
+        }
+        fn panicked() -> Option<Option<u32>> {
+            Some(None)
+        }
+    }
+
+    fn contains_a_panic(mut queue: JobQueue<Halve>) {
+        queue.submit(1, Halve(8));
+        queue.submit(2, Halve(7));
+        queue.submit(3, Halve(6));
+        queue.join();
+        assert_eq!(queue.poll(1), Some(Some(1004)));
+        assert_eq!(queue.poll(2), Some(None), "the panicking job has its failure result");
+        assert_eq!(queue.poll(3), Some(Some(3003)), "the queue and its state carry on");
+    }
+
+    #[test]
+    fn a_job_with_a_panicked_result_is_contained_in_every_mode() {
+        contains_a_panic(JobQueue::synchronous(0));
+        #[cfg(not(target_arch = "wasm32"))]
+        contains_a_panic(JobQueue::threaded("classic-jobs-contain-test", 0).unwrap());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_job_without_one_still_takes_the_caller_or_the_thread() {
+        let mut queue = JobQueue::synchronous(());
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            queue.submit(0, Square(u64::MAX));
+        }));
+        assert!(run.is_err(), "synchronous: the panic reaches the caller");
+        let mut queue = JobQueue::threaded("classic-jobs-die-test", ()).unwrap();
+        queue.submit(0, Square(u64::MAX));
+        queue.submit(1, Square(3));
+        queue.join();
+        assert_eq!((queue.poll(0), queue.poll(1)), (None, None), "threaded: the thread is gone");
     }
 }

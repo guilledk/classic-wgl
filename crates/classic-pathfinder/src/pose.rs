@@ -56,6 +56,16 @@ const HEURISTIC_WEIGHT: f32 = 1.1;
 /// Sample spacing (tiles) along a primitive for its swept body.
 const SAMPLE: f32 = 0.1;
 
+/// The widest turning radius (tiles) a pose search plans with; a wider
+/// [`PoseGoal::turn_radius`] (infinite, or a speed over a near-zero turn
+/// rate) is held to it.  A primitive is sampled every [`SAMPLE`] tiles along
+/// its 22.5° arc and the search window opens `8 + 3 r` tiles round the start
+/// and goal, so an unbounded radius is unbounded memory.  At 64 tiles (45 m)
+/// an arc is 25 tiles long (252 samples) and the window is 200 tiles each
+/// way: a quarter turn already needs a 64-tile square of open ground, and
+/// nothing wider fits a manoeuvre on a 400-tile map.
+pub const MAX_TURN_RADIUS: f32 = 64.0;
+
 /// A pose goal: tile point `(x, y)` facing tile heading `heading` (radians,
 /// `atan2(dy, dx)`, `+y` South), from a vehicle facing `start_heading`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -434,7 +444,9 @@ pub(crate) fn find_pose_cached(
     if from == to && k0 == kg {
         return Some(vec![from, from]);
     }
-    let r = goal.turn_radius.max(0.5);
+    // a NaN radius is the minimum (`clamp` would pass it on)
+    let r =
+        if goal.turn_radius.is_nan() { 0.5 } else { goal.turn_radius.clamp(0.5, MAX_TURN_RADIUS) };
     let reverse_cost = goal.reverse_cost.max(1.0);
     let gear_cost = goal.gear_cost.max(0.0);
     let prims = cache.get(body, r, goal.reverse, pivot, turn_cost.max(0.0) * 0.5);
@@ -718,6 +730,33 @@ mod tests {
         .is_none());
         assert!(find_pose(&g, n, n, (8, 20), &goal(1.5, 1.5, 0.0, 0.0, true), &mule(), false, 0.4)
             .is_none());
+    }
+
+    #[test]
+    fn an_unbounded_turn_radius_is_held_to_the_maximum() {
+        // `poses` samples every 0.1 tile of a 22.5° arc: a radius of 1e12
+        // tiles (a speed of 1e12) asked for 4e12 samples per primitive.
+        let n = 80;
+        let g = vec![1; (n * n) as usize];
+        let run = |r: f32| {
+            let mut gl = goal(45.5, 38.5, 90.0, 0.0, true);
+            gl.turn_radius = r;
+            find_pose(&g, n, n, (30, 30), &gl, &mule(), false, 0.4)
+        };
+        let widest = run(MAX_TURN_RADIUS);
+        for r in [1e12, f32::MAX, f32::INFINITY] {
+            assert_eq!(run(r), widest, "{r} plans as the maximum");
+        }
+        // below the minimum, and NaN, plan as the minimum
+        let tightest = run(0.5);
+        assert!(tightest.is_some());
+        for r in [0.0, -1e12, f32::NEG_INFINITY, f32::NAN] {
+            assert_eq!(run(r), tightest, "{r} plans as the minimum");
+        }
+        // a pivot vehicle turns on the spot whatever its radius
+        let mut gl = goal(45.5, 38.5, 90.0, 0.0, true);
+        gl.turn_radius = f32::INFINITY;
+        assert!(find_pose(&g, n, n, (30, 30), &gl, &mule(), true, 0.4).is_some());
     }
 
     #[test]

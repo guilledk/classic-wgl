@@ -60,7 +60,8 @@ usage: cargo xtask capture web [options]
                        real time); the base's own query (`?rom=lunar`) is kept
   --dist <dir>         a `trunk build` output (default: trunk build --release into target/capture-web-dist)
   --roms <dir>         fulfil classic-roms.com/<file> from <dir> when present (e.g. classic-roms roms/out)
-  --script <file>      scenario script, one step per line (# comments)
+  --script <file>      scenario script, one step per line; a `#` at the start of a line or after
+                       a space starts a comment (`\\#` there is a literal `#`)
   --step <step>        one script step (repeatable; appended after --script)
   --query <k=v>        extra URL query parameter (repeatable), e.g. loader=console
   --realtime           no `fixed_dt` (the default with --url)
@@ -122,7 +123,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 "--script" => script = Some(PathBuf::from(val()?)),
                 "--step" => o.steps.push(val()?),
                 "--query" => o.query.push(val()?),
-                "--timeout" => o.timeout = Duration::from_secs_f64(val()?.parse()?),
+                "--timeout" => o.timeout = duration_secs(&val()?, "--timeout")?,
                 "--chromium" => o.chromium = Some(PathBuf::from(val()?)),
                 "--uncapped" => o.uncapped = true,
                 "--url" => o.url = Some(val()?),
@@ -143,13 +144,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         i += 1;
     }
     let mut steps: Vec<String> = match &script {
-        Some(p) => fs::read_to_string(p)
-            .with_context(|| format!("--script {}", p.display()))?
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(String::from)
-            .collect(),
+        Some(p) => script_steps(
+            &fs::read_to_string(p).with_context(|| format!("--script {}", p.display()))?,
+        ),
         None => Vec::new(),
     };
     steps.append(&mut o.steps);
@@ -224,34 +221,42 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 
     let t0 = Instant::now();
     let chromium_log = fs::File::create(out.join("chromium.log"))?;
-    let mut child = Command::new(&chromium)
+    let child = Command::new(&chromium)
         .args(&flags)
-        // Its own process group, so every Chromium process is CPU-accounted.
+        // Its own process group, so every Chromium process is CPU-accounted
+        // (and `Browser` can kill them all).
         .process_group(0)
         .stdout(Stdio::null())
         .stderr(Stdio::from(chromium_log))
         .spawn()
-        .with_context(|| format!("spawn {}", chromium.display()))?;
-    let group_cpu = super::GroupCpu::start(child.id());
+        .with_context(|| format!("spawn {}", chromium.display()));
+    let child = match child {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&profile);
+            return Err(e);
+        }
+    };
+    // From here every way out (an error, a panic in `drive`) kills the
+    // process group and removes the profile dir.
+    let mut browser = Browser { child, profile: profile.clone() };
+    let group_cpu = super::GroupCpu::start(browser.child.id());
 
     let (mut run, err) =
-        drive(&mut child, &profile, &out, &url, &steps, roms.as_deref(), &c, &o, t0);
+        drive(&mut browser.child, &profile, &out, &url, &steps, roms.as_deref(), &c, &o, t0);
     // A clean Browser.close lets Chromium reap its GPU/renderer processes,
     // so their CPU time is counted below.
     if let Some(cdp) = run.cdp.as_mut() {
         let _ = cdp.send("Browser.close", json!({}));
     }
     let deadline = Instant::now() + Duration::from_secs(10);
-    while child.try_wait()?.is_none() && Instant::now() < deadline {
+    while browser.child.try_wait()?.is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    if child.try_wait()?.is_none() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    browser.kill();
     let wall = t0.elapsed().as_secs_f64();
     let cpu = group_cpu.finish();
-    let _ = fs::remove_dir_all(&profile);
+    drop(browser);
 
     fs::write(out.join("console.log"), run.lines.join("\n") + "\n")?;
     let errors: Vec<&String> =
@@ -303,6 +308,121 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         bail!("{} console error(s); see {}", errors.len(), out.join("console.log").display());
     }
     Ok(())
+}
+
+/// Chromium (the leader of its own process group) and its profile dir.
+/// Dropping it kills every process still in the group and removes the dir,
+/// so no return or panic after the spawn leaves either behind.  (A signal
+/// that kills xtask itself, Ctrl-C included, runs no destructor.)
+struct Browser {
+    child: Child,
+    profile: PathBuf,
+}
+
+impl Browser {
+    /// Kill what is left of Chromium's process group and reap the leader.
+    fn kill(&mut self) {
+        let pgid = self.child.id();
+        // A group with no process left has nothing to kill, and its id may
+        // be another process's by now.
+        if !super::group_ticks(pgid).is_empty() {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{pgid}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // The rest of the group dies asynchronously; the profile dir can
+        // only be removed whole once nothing writes to it.
+        let until = Instant::now() + Duration::from_secs(2);
+        while !super::group_ticks(pgid).is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        self.kill();
+        let _ = fs::remove_dir_all(&self.profile);
+    }
+}
+
+/// The longest wait a script step or `--timeout` may ask for (seconds).
+const MAX_WAIT_SECS: f64 = 86_400.0;
+
+/// A wait in seconds from script or option text: finite, not negative and
+/// at most a day.  `Duration::from_secs_f64` panics on the rest (`-1`,
+/// `nan`, `inf`), and an `Instant` cannot be moved an unbounded way on.
+fn duration_secs(text: &str, what: &str) -> anyhow::Result<Duration> {
+    let secs: f64 =
+        text.parse().map_err(|_| anyhow::anyhow!("{what}: `{text}` is not a number of seconds"))?;
+    anyhow::ensure!(
+        (0.0..=MAX_WAIT_SECS).contains(&secs),
+        "{what}: `{text}` must be between 0 and {MAX_WAIT_SECS} seconds"
+    );
+    Ok(Duration::from_secs_f64(secs))
+}
+
+/// The steps of a script file: one per line, blank lines and comments
+/// dropped.  A `#` at the start of a line or after whitespace starts a
+/// comment that runs to the end of the line; anywhere else (`a#b`,
+/// `querySelector('#hud')`) it is text, and `\#` writes a literal `#` where
+/// one would start a comment.
+fn script_steps(text: &str) -> Vec<String> {
+    text.lines().map(strip_comment).filter(|l| !l.is_empty()).collect()
+}
+
+/// A script line without its comment, trimmed (see [`script_steps`]).
+fn strip_comment(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut prev: Option<char> = None;
+    for ch in line.chars() {
+        if ch == '#' {
+            match prev {
+                None => break,
+                Some(p) if p.is_whitespace() => break,
+                Some('\\') => {
+                    out.pop();
+                }
+                Some(_) => {}
+            }
+        }
+        out.push(ch);
+        prev = Some(ch);
+    }
+    out.trim().to_string()
+}
+
+/// `wait-log`'s arguments: the text to wait for and the timeout, the last
+/// token when it parses as a number (120 s otherwise).
+fn wait_log_args(rest: &str) -> anyhow::Result<(&str, Duration)> {
+    match rest.rsplit_once(' ') {
+        Some((text, secs)) if secs.parse::<f64>().is_ok() => {
+            Ok((text.trim_end(), duration_secs(secs, "wait-log timeout")?))
+        }
+        _ => Ok((rest, Duration::from_secs(120))),
+    }
+}
+
+/// How long `key` holds its key down.
+#[derive(Debug, PartialEq)]
+enum Hold {
+    Frames(u64),
+    Secs(Duration),
+}
+
+/// `key`'s hold argument: `30` holds for 30 frames, `8.5s` for 8.5 s (a
+/// real-time run's camera pan depends on wall time, not frames).
+fn key_hold(hold: &str) -> anyhow::Result<Hold> {
+    match hold.strip_suffix('s') {
+        Some(secs) => Ok(Hold::Secs(duration_secs(secs, "key hold")?)),
+        None => Ok(Hold::Frames(hold.parse().map_err(|_| {
+            anyhow::anyhow!("key hold `{hold}` is not frames (30) or seconds (8.5s)")
+        })?)),
+    }
 }
 
 /// Whether a console line fails the run: an `error:` / `exception:` line, a
@@ -411,13 +531,10 @@ fn run_step(
     };
     match cmd {
         "wait-log" => {
-            // The last token is a timeout when it parses as a number.
-            let (text, secs) = match rest.rsplit_once(' ') {
-                Some((t, s)) if s.parse::<f64>().is_ok() => (t, s.parse::<f64>()?),
-                _ => (rest, 120.0),
-            };
+            let (text, timeout) = wait_log_args(rest)?;
+            let secs = timeout.as_secs_f64();
             let wanted: Vec<&str> = text.split('|').map(str::trim).collect();
-            let until = (Instant::now() + Duration::from_secs_f64(secs)).min(deadline);
+            let until = (Instant::now() + timeout).min(deadline);
             loop {
                 if let Some(n) = cdp.lines[*cursor..]
                     .iter()
@@ -441,7 +558,10 @@ fn run_step(
             }
         }
         "wait-frames" => cdp.wait_frames(f(0)? as u64, deadline)?,
-        "sleep" => cdp.pump(Instant::now() + Duration::from_secs_f64(f(0)?))?,
+        "sleep" => {
+            let secs = a.first().context("sleep needs a number of seconds")?;
+            cdp.pump(Instant::now() + duration_secs(secs, "sleep")?)?
+        }
         "move" => cdp.mouse("mouseMoved", f(0)?, f(1)?, "none", 0)?,
         "click" => {
             let (x, y) = (f(0)?, f(1)?);
@@ -462,16 +582,14 @@ fn run_step(
         "key" => {
             let key = *a.first().context("key needs a key name")?;
             let code = a.get(1).copied().unwrap_or(key);
-            // `30` holds for 30 frames; `8.5s` for 8.5 s (a real-time run's
-            // camera pan depends on wall time, not frames).
-            let hold = a.get(2).copied().unwrap_or("2");
+            let hold = key_hold(a.get(2).copied().unwrap_or("2"))?;
             cdp.call(
                 "Input.dispatchKeyEvent",
                 json!({ "type": "keyDown", "key": key, "code": code }),
             )?;
-            match hold.strip_suffix('s') {
-                Some(secs) => cdp.pump(Instant::now() + Duration::from_secs_f64(secs.parse()?))?,
-                None => cdp.wait_frames(hold.parse()?, deadline)?,
+            match hold {
+                Hold::Secs(secs) => cdp.pump(Instant::now() + secs)?,
+                Hold::Frames(n) => cdp.wait_frames(n, deadline)?,
             }
             cdp.call(
                 "Input.dispatchKeyEvent",
@@ -993,6 +1111,136 @@ mod tests {
             is_failure("[    5.25] error: panicked at x", &allow),
             "an allow-list is not a blanket pass"
         );
+    }
+
+    #[test]
+    fn script_comments_start_at_a_hash_after_whitespace() {
+        assert_eq!(strip_comment("shot td01   # -> td01.png"), "shot td01");
+        assert_eq!(strip_comment("# a whole-line comment"), "");
+        assert_eq!(strip_comment("   \t# indented"), "");
+        assert_eq!(strip_comment("wait-frames 10\t# tab"), "wait-frames 10");
+        // inside a token it is text
+        assert_eq!(
+            strip_comment("eval document.querySelector('#hud').id # the hud"),
+            "eval document.querySelector('#hud').id"
+        );
+        assert_eq!(strip_comment("wait-log issue#12 5"), "wait-log issue#12 5");
+        // `\#` is a literal `#` where one would start a comment
+        assert_eq!(strip_comment(r"wait-log build \#7 done 30 # c"), "wait-log build #7 done 30");
+        assert_eq!(strip_comment(r"\# not a comment"), "# not a comment");
+        assert_eq!(
+            script_steps("# boot\n\nwait-frames 3   # settle\n  shot a\n   # end\n"),
+            ["wait-frames 3", "shot a"]
+        );
+    }
+
+    #[test]
+    fn the_skills_web_script_example_runs_as_pasted() {
+        // `classic-testing` §11 "Web": trailing comments used to be taken as
+        // step text (`wait-log … 120   # a console line` waited for the
+        // comment).
+        let skill = include_str!("../../../.agents/skills/classic-testing/SKILL.md");
+        let web = skill.split_once("\n### Web\n").expect("the Web section").1;
+        let block = web.split_once("```text\n").expect("its script example").1;
+        let block = block.split_once("```").unwrap().0;
+        let steps = script_steps(block);
+        assert_eq!(steps.len(), block.lines().count(), "every line is a step");
+        let known = [
+            "wait-log",
+            "wait-frames",
+            "sleep",
+            "move",
+            "click",
+            "wheel",
+            "key",
+            "shot",
+            "throttle",
+            "eval",
+        ];
+        for step in &steps {
+            assert!(!step.contains(" #") && !step.contains(" / "), "{step}");
+            let (cmd, rest) = step.split_once(' ').unwrap_or((step, ""));
+            assert!(known.contains(&cmd), "{step}");
+            let args: Vec<&str> = rest.split_whitespace().collect();
+            match cmd {
+                "wait-log" => assert!(wait_log_args(rest).unwrap().1 > Duration::from_secs(1)),
+                "sleep" => assert!(duration_secs(args[0], "sleep").is_ok()),
+                "key" => assert_eq!(key_hold(args[2]).unwrap(), Hold::Frames(30)),
+                "eval" | "shot" => assert_eq!(args.len(), 1, "{step}"),
+                _ => assert!(args.iter().all(|a| a.parse::<f64>().is_ok()), "{step}"),
+            }
+        }
+        assert_eq!(steps[0], "wait-log classic-demo initialized 120");
+        assert_eq!(
+            wait_log_args("classic-demo initialized 120").unwrap(),
+            ("classic-demo initialized", Duration::from_secs(120))
+        );
+    }
+
+    #[test]
+    fn waits_are_validated_not_panicked_on() {
+        // `Duration::from_secs_f64` panics on each of these
+        for bad in ["-1", "nan", "NaN", "inf", "-inf", "1e30", "86401", "x", ""] {
+            assert!(duration_secs(bad, "sleep").is_err(), "{bad:?}");
+        }
+        assert_eq!(duration_secs("1.5", "sleep").unwrap(), Duration::from_millis(1500));
+        assert_eq!(duration_secs("0", "sleep").unwrap(), Duration::ZERO);
+        assert_eq!(duration_secs("86400", "sleep").unwrap(), Duration::from_secs(86_400));
+        let err = duration_secs("-1", "sleep").unwrap_err().to_string();
+        assert!(err.contains("sleep") && err.contains("`-1`"), "{err}");
+        // `wait-log foo -1`, `key a a -1s`
+        assert!(wait_log_args("foo -1").is_err());
+        assert!(wait_log_args("foo nan").is_err());
+        assert_eq!(wait_log_args("foo").unwrap(), ("foo", Duration::from_secs(120)));
+        assert_eq!(wait_log_args("a b|c 2.5").unwrap(), ("a b|c", Duration::from_millis(2500)));
+        assert!(key_hold("-1s").is_err());
+        assert!(key_hold("nans").is_err());
+        assert!(key_hold("-3").is_err());
+        assert_eq!(key_hold("30").unwrap(), Hold::Frames(30));
+        assert_eq!(key_hold("0.8s").unwrap(), Hold::Secs(Duration::from_millis(800)));
+    }
+
+    /// A stand-in for Chromium: a group leader with a child that outlives
+    /// it, and a profile dir.
+    fn fake_browser(tag: &str) -> Browser {
+        let profile =
+            std::env::temp_dir().join(format!("xtask-browser-{tag}-{}", std::process::id()));
+        fs::create_dir_all(profile.join("Default")).unwrap();
+        fs::write(profile.join("Default/Preferences"), "{}").unwrap();
+        let child = Command::new("sh")
+            .args(["-c", "sleep 300 & sleep 300"])
+            .process_group(0)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pgid = child.id();
+        let until = Instant::now() + Duration::from_secs(5);
+        while crate::capture::group_ticks(pgid).len() < 2 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(crate::capture::group_ticks(pgid).len() >= 2, "the group is up");
+        Browser { child, profile }
+    }
+
+    #[test]
+    fn dropping_the_browser_kills_its_group_and_removes_the_profile() {
+        // an early return
+        let browser = fake_browser("drop");
+        let (pgid, profile) = (browser.child.id(), browser.profile.clone());
+        drop(browser);
+        assert!(crate::capture::group_ticks(pgid).is_empty(), "no process left in the group");
+        assert!(!profile.exists());
+        // a panic while it is held (`drive`)
+        let browser = fake_browser("panic");
+        let (pgid, profile) = (browser.child.id(), browser.profile.clone());
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = browser;
+            panic!("a step panicked (test)");
+        }));
+        assert!(unwound.is_err());
+        assert!(crate::capture::group_ticks(pgid).is_empty());
+        assert!(!profile.exists());
     }
 
     #[test]

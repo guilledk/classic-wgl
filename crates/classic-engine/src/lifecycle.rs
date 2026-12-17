@@ -118,6 +118,9 @@ impl Engine {
             vehicle_replans: Vec::new(),
             vehicle_follow_guard: true,
             vehicle_pose_goals: HashMap::new(),
+            vehicle_goto_requests: HashMap::new(),
+            vehicle_goto_latest: HashMap::new(),
+            vehicle_blocks_gen: 0,
             preview_probe: None,
             next_task_id: 0,
             guest_worker: None,
@@ -1882,6 +1885,10 @@ impl Engine {
         let has_disabled = self.world.get::<&classic_core::components::Disabled>(entity).is_ok();
         if enabled && has_disabled {
             let _ = self.world.remove_one::<classic_core::components::Disabled>(entity);
+            // A hidden `Model`'s clip advanced without its pose being
+            // sampled (`update_models`): pose it now, so this frame's draw
+            // and its parented lights do not see where it was when hidden.
+            self.resample_model(entity);
         } else if !enabled && !has_disabled {
             let _ = self.world.insert_one(entity, classic_core::components::Disabled);
         }

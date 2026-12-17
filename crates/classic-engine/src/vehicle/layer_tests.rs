@@ -275,6 +275,38 @@ fn vehicle_face_pivots_in_place_or_snaps() {
 }
 
 #[test]
+fn an_inverted_layer_tilt_axis_never_panics() {
+    // `{"levels": 3, "max_deg": -10}` on the hull (its sheet warps tilt) and
+    // on the turret: `apply_layers` clamps to each range every frame.
+    let mut def = tank_def();
+    let inverted = classic_core::vehicle_def::AngleAxis::symmetric(3, -10.0);
+    for l in def.layers.iter_mut().filter(|l| matches!(l.kind, LayerKind::Hull | LayerKind::Turret))
+    {
+        l.pitch = Some(inverted);
+    }
+    assert!(def.validate().is_err(), "reported, and registered all the same");
+    let mut engine = Engine::new_for_test();
+    let tm =
+        engine.world.spawn((super::tests::flat_tilemap_pub(24, 24), Role::new(RoleKind::Tilemap)));
+    engine.names.insert("tilemap".into(), tm);
+    engine.vehicles.insert("tank".into(), def);
+    tables(&mut engine);
+    let hull = engine.frame_tables.get_mut("tankHull").unwrap();
+    (hull.dir_interp, hull.tilt_interp) = (true, true);
+    assert!(engine.spawn_vehicle("tank", "tank", 8.0, 8.0));
+    let tank = engine.names["tank"];
+    engine.world.get::<&mut IsoVehicle>(tank).unwrap().pitch = 0.4;
+    assert!(engine.vehicle_aim("tank", 14.0, 9.0));
+    engine.time.delta = 0.1;
+    engine.update_vehicles();
+    assert!(engine.vehicle_aim_angles("tank", 30.0, 45.0));
+    engine.update_vehicles();
+    let v = engine.world.get::<&IsoVehicle>(tank).unwrap();
+    let turret = v.layers.iter().find(|s| s.name == "turret").unwrap();
+    assert!((turret.pitch - 10f32.to_radians()).abs() < 1e-6, "held to the range, in order");
+}
+
+#[test]
 fn vehicle_reverse_to_backs_straight_keeping_heading() {
     // The mule backing over a box: lined up East, the box 3 tiles behind.
     let mut engine = spawn_tank(8.0, 8.0);
@@ -1107,4 +1139,90 @@ fn a_hull_drawn_from_its_levels_keeps_the_dead_zone() {
     let engine = rover_on_ramp(13.7, 0, false);
     let v = IsoVehicle::clone(&engine.world.get::<&IsoVehicle>(engine.names["rover"]).unwrap());
     assert!((v.pitch.to_degrees() - 3.7).abs() < 0.5, "{}", v.pitch.to_degrees());
+}
+
+/// A def that fails validation is still registered (`register_manifest_metadata`
+/// only warns), so the per-frame framing has to survive its arithmetic.
+#[test]
+fn a_registered_def_with_overflowing_frames_never_panics() {
+    let mut def = tank_def();
+    def.layers[3].fire_frames = 70_000;
+    def.layers[3].spin_frames = 70_000;
+    def.layers[4].clips.insert("swing".into(), ClipDef { start: u32::MAX, frames: 2, fps: 10.0 });
+    let errs = def.validate().unwrap_err().join("\n");
+    assert!(errs.contains("layer 'turret': frame count overflows"), "{errs}");
+    assert!(errs.contains("clip 'swing' start 4294967295 + frames 2 overflows"), "{errs}");
+
+    let mut engine = Engine::new_for_test();
+    let tm =
+        engine.world.spawn((super::tests::flat_tilemap_pub(24, 24), Role::new(RoleKind::Tilemap)));
+    engine.names.insert("tilemap".into(), tm);
+    engine.vehicles.insert("tank".into(), def);
+    tables(&mut engine);
+    assert!(engine.spawn_vehicle("tank", "tank", 8.0, 8.0));
+    assert!(engine.vehicle_play("tank", "crane", "swing", 1.0, 0));
+    assert!(engine.vehicle_play("tank", "turret", super::FIRE_CLIP, 1.0, 0));
+    assert!(engine.vehicle_aim_angles("tank", 135.0, 25.0));
+    for _ in 0..8 {
+        engine.time.delta = 0.15;
+        engine.update_vehicles();
+    }
+    // the second clip frame is past `u32::MAX`: an index no sheet holds
+    assert_eq!(frame_name(&engine, "tank.crane"), format!("tankCrane_{}", u32::MAX));
+    let cd = ClipDef { start: u32::MAX, frames: 2, fps: 10.0 };
+    let play = ClipPlay { clip: "swing".into(), time: 0.15, speed: 1.0, repeat: 0 };
+    assert_eq!(clip_frame(&cd, &play), (u32::MAX, false));
+}
+
+fn census(e: &Engine) -> (u32, usize, usize) {
+    (e.world.len(), e.names.len(), e.name_order.len())
+}
+
+#[test]
+fn despawning_a_v2_vehicle_takes_its_layers_and_frees_its_name() {
+    let mut engine = spawn_tank(8.0, 8.0);
+    assert!(engine.spawn_vehicle("tank", "t2", 12.0, 12.0));
+    let both = census(&engine);
+    for round in 0..3 {
+        let parts = engine.vehicle_part_entities("tank");
+        assert_eq!(parts.len(), 6, "the hull and its five layers");
+        assert!(engine.despawn_named("tank"));
+        assert!(parts.iter().all(|&e| !engine.world.contains(e)), "a layer is still alive");
+        let left: Vec<_> = engine
+            .names
+            .keys()
+            .chain(&engine.name_order)
+            .filter(|n| n.as_str() == "tank" || n.starts_with("tank."))
+            .collect();
+        assert!(left.is_empty(), "names left registered: {left:?}");
+        // the other tank keeps every part of its own
+        assert_eq!(engine.vehicle_part_entities("t2").len(), 6);
+        assert!(engine.spawn_vehicle("tank", "tank", 8.0, 8.0), "round {round}: the name is free");
+        assert_eq!(census(&engine), both, "round {round}");
+        engine.update_vehicles();
+    }
+}
+
+#[test]
+fn a_v2_spawn_that_collides_part_way_leaves_nothing_behind() {
+    let mut engine = spawn_tank(8.0, 8.0);
+    // Someone else holds the fourth layer's name: the tracks spawn first.
+    assert!(engine.spawn_named("t2.turret"));
+    let before = census(&engine);
+    assert!(!engine.spawn_vehicle("tank", "t2", 12.0, 12.0));
+    assert_eq!(census(&engine), before, "the tracks spawned before the collision were left");
+    assert!(engine.names.contains_key("t2.turret"), "the colliding entity is not the spawn's");
+    assert!(!engine.names.keys().any(|n| n.as_str() == "t2" || n.starts_with("t2.track")));
+    // With the name free the same spawn goes through.
+    assert!(engine.despawn_named("t2.turret"));
+    assert!(engine.spawn_vehicle("tank", "t2", 12.0, 12.0));
+    assert_eq!(engine.vehicle_part_entities("t2").len(), 6);
+
+    // A def whose own layers collide (it fails validation, yet registers).
+    let mut twin = tank_def();
+    twin.layers[2].name = "track_l".into();
+    engine.vehicles.insert("twin".into(), twin);
+    let before = census(&engine);
+    assert!(!engine.spawn_vehicle("twin", "t3", 4.0, 4.0));
+    assert_eq!(census(&engine), before);
 }

@@ -10,8 +10,8 @@ use crate::Engine;
 
 use super::kinematics::{dir_entry, dir_to_heading, pitch_index, search_footprint, straight_steer};
 use super::{
-    PreviewProbe, PreviewProbeState, VehicleGotoPoll, VehicleGotoSubmit, VehicleWrite, JUMP_COST,
-    POSE_GEAR_COST, POSE_REVERSE_PENALTY,
+    GotoRequest, PreviewProbe, PreviewProbeState, VehicleGotoPoll, VehicleGotoSubmit, VehicleWrite,
+    JUMP_COST, POSE_GEAR_COST, POSE_REVERSE_PENALTY,
 };
 
 impl Engine {
@@ -137,13 +137,38 @@ impl Engine {
         self.submit_goto(name, (x.floor() as i32, y.floor() as i32), Some((x, y, heading)))
     }
 
-    /// Submit a route to `to`, or to the pose `(x, y, heading)`.
+    /// Submit a route to `to`, or to the pose `(x, y, heading)`, under a new
+    /// request id: the vehicle's newest request, which supersedes any still
+    /// in flight.
     fn submit_goto(
         &mut self,
         name: &str,
         to: (i32, i32),
         pose: Option<(f32, f32, f32)>,
     ) -> VehicleGotoSubmit {
+        // Allocate a request id.  Shares the `next_path_id` counter with the
+        // humanoid `request_path` so ids stay unique in the worker's result map.
+        let id = self.next_path_id;
+        let submit = self.submit_goto_as(id, name, to, pose);
+        if let VehicleGotoSubmit::Submitted(_) = submit {
+            self.next_path_id = self.next_path_id.wrapping_add(1);
+            if let Some(&ve) = self.names.get(name) {
+                self.vehicle_goto_latest.insert(ve, id);
+            }
+        }
+        submit
+    }
+
+    /// Submit a route to `to`, or to the pose `(x, y, heading)`, from where
+    /// the vehicle is now, under request id `id`.
+    fn submit_goto_as(
+        &mut self,
+        id: u64,
+        name: &str,
+        to: (i32, i32),
+        pose: Option<(f32, f32, f32)>,
+    ) -> VehicleGotoSubmit {
+        let request = GotoRequest { to, pose, blocks_gen: self.vehicle_blocks_gen };
         let (tx, ty) = to;
         let Some(&ve) = self.names.get(name) else {
             classic_core::cl_info!(
@@ -198,11 +223,6 @@ impl Engine {
             (tf.position.x.floor() as i32, tf.position.y.floor() as i32)
         };
 
-        // Allocate a request id.  Shares the `next_path_id` counter with the
-        // humanoid `request_path` so ids stay unique in the worker's result map.
-        let id = self.next_path_id;
-        self.next_path_id = self.next_path_id.wrapping_add(1);
-
         let query = VehiclePathQuery {
             from,
             to: (tx, ty),
@@ -220,6 +240,7 @@ impl Engine {
         self.submit_vehicle_path(id, query, name);
 
         self.vehicle_path_entities.insert(id, ve);
+        self.vehicle_goto_requests.insert(id, request);
         if let Some(goal) = pose {
             self.vehicle_pose_goals.insert(id, goal.heading);
         }
@@ -234,6 +255,16 @@ impl Engine {
     /// acceptance, the route is installed on the vehicle (`v.path` /
     /// `v.path_idx`) here — the single mutation point shared by the sync and
     /// async paths.
+    ///
+    /// A result is not installed as it came when the world moved on under
+    /// the request:
+    ///
+    /// - a request the vehicle has since superseded (a later goto still in
+    ///   flight, or already answered) reports `NoPath` and changes nothing;
+    /// - a route requested before a vehicle block change is checked against
+    ///   the blocks as they are now (the check `set_vehicle_block` runs on
+    ///   installed routes); one they cut is searched again under the same
+    ///   id, which stays `Pending` until that search answers.
     pub fn vehicle_goto_poll(&mut self, id: u64) -> VehicleGotoPoll {
         // a pose route's waypoints carry their gear (`unpack_waypoint`)
         let mut gears = Vec::new();
@@ -256,10 +287,52 @@ impl Engine {
             VehicleGotoPoll::Pending
         };
 
+        if matches!(poll, VehicleGotoPoll::Pending) {
+            return poll;
+        }
+        // The request is answered: forget it, superseded or not.
+        let request = self.vehicle_goto_requests.remove(&id);
+        let ve = self.vehicle_path_entities.remove(&id);
+        if let Some(ve) = ve {
+            if self.vehicle_goto_latest.get(&ve) != Some(&id) {
+                self.vehicle_pose_goals.remove(&id);
+                classic_core::cl_info!(
+                    classic_core::instrument::Chan::Path,
+                    "vehicle route {id}: superseded by a later request, dropped"
+                );
+                return VehicleGotoPoll::NoPath;
+            }
+            self.vehicle_goto_latest.remove(&ve);
+        }
+        // A route from before a vehicle block change: search again when the
+        // blocks now cut it.
+        if let (VehicleGotoPoll::Accepted(path), Some(ve), Some(request)) = (&poll, ve, request) {
+            let pose = self.vehicle_pose_goals.contains_key(&id);
+            if request.blocks_gen != self.vehicle_blocks_gen
+                && !self.vehicle_route_clear(ve, path, pose.then_some(gears.as_slice()))
+            {
+                self.vehicle_pose_goals.remove(&id);
+                let name = self.debug_name(ve);
+                classic_core::cl_info!(
+                    classic_core::instrument::Chan::Path,
+                    "vehicle route {id}: cut by a vehicle block since it was requested, \
+                     searching again for {name}"
+                );
+                return match self.submit_goto_as(id, &name, request.to, request.pose) {
+                    VehicleGotoSubmit::Submitted(_) => {
+                        self.vehicle_goto_latest.insert(ve, id);
+                        // answered already when the workers are synchronous
+                        self.vehicle_goto_poll(id)
+                    }
+                    _ => VehicleGotoPoll::NoPath,
+                };
+            }
+        }
+
         match &poll {
             VehicleGotoPoll::Accepted(path) => {
                 let goal_heading = self.vehicle_pose_goals.remove(&id);
-                if let Some(ve) = self.vehicle_path_entities.remove(&id) {
+                if let Some(ve) = ve {
                     if let Ok(mut v) = self.world.get::<&mut IsoVehicle>(ve) {
                         v.path = path.clone();
                         v.path_idx = if v.path.len() > 1 { 1 } else { 0 };
@@ -280,7 +353,6 @@ impl Engine {
                 }
             }
             VehicleGotoPoll::NoPath => {
-                self.vehicle_path_entities.remove(&id);
                 self.vehicle_pose_goals.remove(&id);
             }
             VehicleGotoPoll::Pending => {}
@@ -360,9 +432,14 @@ impl Engine {
     /// Set a vehicle's forward speed (tiles per second), mutating its
     /// `IsoVehicle.speed` (e.g. slow a loaded LRV); the reverse speed is
     /// [`Self::vehicle_set_reverse_speed`].  Returns `false` for an unknown
-    /// vehicle.
+    /// vehicle, or a speed that is negative or not finite (the vehicle keeps
+    /// the speed it had: a pose route's turning radius is `speed /
+    /// turn_rate`).
     pub fn vehicle_set_speed(&mut self, name: &str, speed: f32) -> bool {
         let Some(&ve) = self.names.get(name) else { return false };
+        if !(speed.is_finite() && speed >= 0.0) {
+            return false;
+        }
         if let Ok(mut v) = self.world.get::<&mut IsoVehicle>(ve) {
             v.speed = speed;
             return true;
@@ -590,8 +667,16 @@ impl Engine {
 }
 
 /// The radius (tiles) a pose route plans `v`'s arcs at: the follower's own
-/// (`speed / turn_rate`), or the def's `turn_radius_m` when wider.
+/// (`speed / turn_rate`), or the def's `turn_radius_m` when wider; at least
+/// one tile, and at most the search's `MAX_TURN_RADIUS` (a turn rate at or
+/// near zero, or a NaN one, plans at that).
 pub(super) fn pose_turn_radius(v: &IsoVehicle) -> f32 {
     let own = v.speed / v.turn_rate.max(1e-3);
-    v.turn_radius.map_or(own, |r| r.max(own)).max(1.0)
+    let r = v.turn_radius.map_or(own, |r| r.max(own));
+    // a NaN radius is the minimum (`clamp` would pass it on)
+    if r.is_nan() {
+        1.0
+    } else {
+        r.clamp(1.0, classic_core::pathfinder::MAX_TURN_RADIUS)
+    }
 }

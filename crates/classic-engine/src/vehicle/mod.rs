@@ -124,6 +124,18 @@ pub enum VehicleGotoSubmit {
     Submitted(u64),
 }
 
+/// What an in-flight vehicle route request asked for, kept to submit it
+/// again when a vehicle block change cut the route it came back with.
+#[derive(Clone, Copy)]
+pub(crate) struct GotoRequest {
+    /// The goal cell.
+    pub(crate) to: (i32, i32),
+    /// The goal pose `(x, y, heading)` of a pose request (tiles, radians).
+    pub(crate) pose: Option<(f32, f32, f32)>,
+    /// `Engine::vehicle_blocks_gen` when it was submitted.
+    pub(crate) blocks_gen: u64,
+}
+
 /// The outcome of polling a vehicle path request via [`Engine::vehicle_goto_poll`].
 pub enum VehicleGotoPoll {
     /// The search is still running.

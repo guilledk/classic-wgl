@@ -476,6 +476,100 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
 
 ### Fixed
 
+- A crafted `.glb` could panic the model loader or make it ask for a huge
+  allocation through `EXT_meshopt_compression`: `decode_vertex_buffer`
+  sized its output `count * byteStride` from the JSON before reading the
+  stream, and the view's `byteLength` was only compared after the decode.
+  The vertex decoder now rejects a `count` its stream cannot encode (every
+  block of up to 256 vertices costs at least one byte, so `count <= 256 *
+  len`), the sizes are checked products and sums, and `normalize_glb`
+  requires `count * byteStride == byteLength` before decoding (#202).
+- `model_ext::read_vec3` trusted the accessor's `count`: `(count - 1) *
+  stride` and the view / accessor offsets were unchecked, so a crafted
+  POSITION or NORMAL accessor panicked on overflow.  Every sum and
+  product is checked, a stride below the element size is rejected (so the
+  view's bytes bound `count`), and an accessor with no `bufferView` is an
+  error instead of `count` zeroed elements (#202).
+- A model's `classic_atlas` binding resolves by the engine's `ns::name`
+  rule (`Engine::resolve_resource`): a qualified `<ns>::<texture>` binds
+  only that texture, and a bare `<texture>` binds the model's own ROM's,
+  then the global one, never a dependency's.  It used to fall back from a
+  missing `<ns>::<texture>` to the global bare name, and never tried a
+  bare key in the model's namespace.  A ROM with no namespace whose glb
+  names `<ns>::<texture>` no longer binds the global texture (#202).
+- A vehicle def whose frame arithmetic overflows a `u32` (a clip
+  `{"start": 4294967295, "frames": 2}`, or `spin_frames` x `fire_frames`
+  of 70000) panicked every frame in a dev build and wrapped onto a real
+  frame in release, because a def that fails validation is still
+  registered.  `validate` now reports an overflowing clip or axis-count
+  product, and `frame_index` / `frame_count` / `clip_frames` (and
+  `SpriteAxes`) saturate to an index no sheet holds.  Defs that fit are
+  accepted as before (#202).
+- Despawning a vehicle left its part sprites behind: a v2 unit's
+  `{vehicle}.{layer}` entities stayed drawn with their names registered,
+  so spawning the same name again failed for good, and a v1 unit orphaned
+  its wheels and tires.  `Engine::despawn_named` (the guest `despawn`)
+  takes a vehicle's parts with it, and a v2 spawn that finds a layer name
+  taken part-way removes the layers it had already spawned (#202).
+- A hidden `Model` shown again drew one frame at the pose it had when it
+  was hidden, a `Light` parented to it used the old rig offset, and
+  `model_node_pos` on a hidden model returned that stale pose.
+  `Engine::set_enabled` re-samples a model it un-hides, and
+  `model_node_pos` samples the node at the model's clip time when the
+  cached pose is stale.  Unchanged and hidden poses are still skipped each
+  frame (#202).
+- The 1x1 shadow placeholder texture is uploaded from a `[u32; 1]` instead
+  of `u32::MAX.to_le_bytes()`: glow's web path views `UNSIGNED_INT` data
+  through a `*const u32`, which an align-1 `[u8; 4]` does not guarantee
+  (#202).
+- A guest could hang the host with a huge heading: the vehicle angle wrap
+  (`wrap_pi`) subtracted `2π` in a loop, which never ends past about 2^27
+  rad in `f32`, and `vehicle_face`, `vehicle_goto_pose` and
+  `vehicle_aim_angles` only refused non-finite headings.  The wrap is now
+  one `rem_euclid` step with the same results in `[-π, π]`, and a
+  non-finite angle wraps to `0` (#202).
+- A tilt axis with `min_deg > max_deg` (a sheet's `{"levels": 3,
+  "max_deg": -10}`) or a NaN bound panicked in `f32::clamp`: on the first
+  `sprite_pose`, or every frame for a vehicle layer.  The clamp
+  (`AngleAxis::clamp`) takes the bounds in order, `FrameTable::validate`
+  reports a tilt axis that is inverted or not finite, and `sprite_pose`
+  poses over no more directions than the table has frames instead of
+  allocating `axes.directions` anchors.  Valid sheets and defs draw as
+  before, and a table that fails validation is still registered (#202).
+- A guest could exhaust host memory through a pose route's turning radius
+  (`speed / turn_rate`): `vehicle_set_speed` stored any `f32` and the pose
+  search sampled its arcs at any radius.  The search holds the radius to
+  `MAX_TURN_RADIUS` (64 tiles, in `classic-pathfinder`, so the web Worker
+  too), `pose_turn_radius` to the same (a turn rate at or near zero), and
+  `vehicle_set_speed` refuses a negative or non-finite speed, returning
+  `0` and keeping the old one (#202).
+- A panic in one path search ended the native pathfinder thread, and every
+  later request polled pending for good.  The search's panic is contained
+  (`Job::panicked`, the job queue's one `catch_unwind`): that request polls
+  "no path" and the worker carries on, in the synchronous mode too.  The
+  web Worker replies "no route" for a search its wasm traps in instead of
+  going silent (#202).
+- A vehicle route searched before `set_vehicle_block` or a block owner
+  change was installed across the new block, and a re-plan toward an old
+  goal could replace a newer command's route.  `vehicle_goto_poll` checks
+  a route requested before a block change against the blocks as they are
+  and searches again (same request id, pending meanwhile) when they cut
+  it; a request the vehicle has since superseded polls "no path" and
+  installs nothing; and a cut route is not re-planned to its old goal
+  while a newer request is in flight (#202).
+- `cargo xtask capture native --frames 1` wrote nothing and exited 0 (the
+  engine read `CLASSIC_GOLDEN_PNG=1` as the pixel-golden mode): the frame
+  list is passed comma-terminated and the run fails when a requested frame
+  was not written.  `capture web` kills Chromium's process group and
+  removes its profile dir on every return and panic (a `Drop` guard; a
+  signal that kills xtask itself is not covered), rejects a negative, NaN
+  or infinite wait in a script (`wait-log foo -1`, `sleep nan`, `key a a
+  -1s`) instead of panicking, and strips trailing ` # comments` from
+  script lines, as the `classic-testing` example uses them (#202).
+- A texture that is not resident when drawn is reported once per name at
+  `warn` instead of `debug`: a texture that never arrives was an invisible
+  sprite with nothing in the default log (#202).
+
 - The visual boot loader could panic the web build with `texture
   'lunar-common::lunar-common_atlas_2' not found` (in
   `draw_shadow_sprite_batches`) on slower machines: the boot spawns the

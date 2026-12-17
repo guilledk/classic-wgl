@@ -18,7 +18,7 @@
 //!   waits, screenshots) with `?fixed_dt=` set and the frame-rate limit off,
 //!   and records every console line, exception and error.
 //!
-//! See `classic-testing` §10 for the policy and recipes.
+//! See `classic-testing` §11 for the policy and recipes.
 
 mod sheet;
 mod web;
@@ -256,6 +256,20 @@ fn parse_frames(s: &str) -> anyhow::Result<Vec<u64>> {
     Ok(out)
 }
 
+/// The `CLASSIC_GOLDEN_PNG` value that makes the engine write `frames`: the
+/// list, comma-terminated.  The engine reads a bare `1` (and `true`, `yes`)
+/// as the boolean pixel-golden mode, which writes no review frame, so
+/// `--frames 1` must not reach it as `1`; a trailing comma is an empty
+/// entry its list parser skips.
+fn golden_png_value(frames: &[u64]) -> String {
+    frames.iter().map(|f| format!("{f},")).collect()
+}
+
+/// The requested frames `written` does not hold.
+fn missing_frames(frames: &[u64], written: impl Fn(u64) -> bool) -> Vec<u64> {
+    frames.iter().copied().filter(|&f| !written(f)).collect()
+}
+
 /// The finishing steps both modes share: contact sheet, summary, report.
 fn finish(
     c: &Common,
@@ -368,7 +382,7 @@ fn native(args: &[String]) -> anyhow::Result<()> {
         .env("CLASSIC_FRAMES", total.to_string())
         .env("CLASSIC_WIDTH", c.width.to_string())
         .env("CLASSIC_HEIGHT", c.height.to_string())
-        .env("CLASSIC_GOLDEN_PNG", &list)
+        .env("CLASSIC_GOLDEN_PNG", golden_png_value(&frames))
         .env("CLASSIC_GOLDEN_DIR", &out)
         .env("RUST_LOG", std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()));
     if software {
@@ -421,6 +435,7 @@ fn native(args: &[String]) -> anyhow::Result<()> {
         })
         .collect();
     tiles.sort_by(|a, b| a.path.cmp(&b.path));
+    let missing = missing_frames(&frames, |f| out.join(format!("frame_{f:05}.png")).exists());
 
     println!("capture: renderer: {}", renderer.as_deref().unwrap_or("<not logged>"));
     println!(
@@ -438,6 +453,7 @@ fn native(args: &[String]) -> anyhow::Result<()> {
         "dt": c.dt,
         "size": [c.width, c.height],
         "frames": frames,
+        "missing_frames": missing,
         "total_frames": total,
         "wall_s": wall,
         "cpu_s": cpu,
@@ -452,6 +468,15 @@ fn native(args: &[String]) -> anyhow::Result<()> {
     }
     if !status.success() {
         bail!("classic-desktop exited with {status}; see {}", log_path.display());
+    }
+    if !missing.is_empty() {
+        bail!(
+            "{} of {} requested frame(s) were not written ({missing:?}; {total} frame(s) run); \
+             see {}",
+            missing.len(),
+            frames.len(),
+            log_path.display()
+        );
     }
     Ok(())
 }
@@ -481,6 +506,35 @@ mod tests {
         assert!(parse_frames("9-1").is_err());
         assert!(parse_frames("").is_err());
         assert!(parse_frames("0-9:0").is_err());
+    }
+
+    /// `classic-engine`'s `env_config::parse_frame_list` and `read_bool`,
+    /// restated: what the engine makes of a `CLASSIC_GOLDEN_PNG` value.
+    fn engine_reads(v: &str) -> (bool, Vec<u64>) {
+        let boolean = matches!(v, "1" | "true" | "yes");
+        if matches!(v.trim(), "" | "1" | "true" | "yes") {
+            return (boolean, Vec::new());
+        }
+        (boolean, v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
+    }
+
+    #[test]
+    fn the_frame_list_is_never_the_boolean_golden_spelling() {
+        // `--frames 1` went out as `CLASSIC_GOLDEN_PNG=1`: the pixel-golden
+        // mode, no frame written, exit 0.
+        assert_eq!(engine_reads("1"), (true, vec![]));
+        for frames in [vec![1], vec![0], vec![1, 2], vec![10, 30, 60], vec![221]] {
+            let value = golden_png_value(&frames);
+            assert_eq!(engine_reads(&value), (false, frames.clone()), "{value}");
+        }
+        assert_eq!(golden_png_value(&parse_frames("1").unwrap()), "1,");
+    }
+
+    #[test]
+    fn unwritten_frames_are_reported() {
+        assert!(missing_frames(&[1, 5, 9], |_| true).is_empty());
+        assert_eq!(missing_frames(&[1, 5, 9], |f| f == 5), vec![1, 9]);
+        assert_eq!(missing_frames(&[1], |_| false), vec![1]);
     }
 
     #[test]

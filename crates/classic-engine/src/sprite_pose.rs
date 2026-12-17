@@ -48,7 +48,12 @@ impl Engine {
         let Ok(mut s) = self.world.get::<&mut IsoSprite>(e) else { return false };
         let Some(table) = self.frame_tables.get(&s.texture) else { return false };
         let (axes, pick) = Self::sprite_tilt(table, heading, pitch, roll);
-        let dirs = axes.directions.max(1);
+        // `axes.directions` is the ROM's word (a table that fails validation
+        // is still registered): pose over no more directions than the table
+        // has frames, which also bounds the per-direction anchors.  A valid
+        // table holds `directions × levels` frames, so nothing changes for it.
+        let frames = table.frames.len().clamp(1, u32::MAX as usize) as u32;
+        let dirs = axes.directions.clamp(1, frames);
         let anchors = vec![s.anchor.to_array(); dirs as usize];
         let frame = |d, levels: Option<(u32, u32)>| {
             let (p, r) = levels.unwrap_or((pick.pitch, pick.roll));
@@ -285,6 +290,42 @@ mod tests {
         // Tilt is ignored on a sheet without tilt axes.
         assert!(e.sprite_pose("box", 180.0 * DEG, 15.0 * DEG, 15.0 * DEG));
         assert_eq!(sprite(&e).frame, 8.0);
+    }
+
+    #[test]
+    fn an_inverted_tilt_axis_poses_without_panicking() {
+        let mut e = Engine::new_for_test();
+        spawn_box(&mut e, true, Vec3::new(4.0, 4.0, 0.0));
+        // `{"levels": 3, "max_deg": -10}`: min_deg (+10) above max_deg, on a
+        // sheet that warps tilt (the clamp to the baked range).
+        let inverted = AngleAxis::symmetric(3, -10.0);
+        let mut t = box_table(
+            true,
+            Some(SpriteAxes { directions: 16, pitch: Some(inverted), roll: Some(inverted) }),
+        );
+        t.tilt_interp = true;
+        assert!(t.validate(None).is_err(), "reported, and registered all the same");
+        e.frame_tables.insert("box".into(), t);
+        assert!(e.sprite_pose("box", 30.0 * DEG, 25.0 * DEG, -25.0 * DEG));
+        let s = sprite(&e);
+        assert!(s.frame < (16 * 3 * 3) as f32);
+        assert!(s.dir_blend.is_some_and(|b| b.tilt.iter().all(|v| v.is_finite())));
+    }
+
+    #[test]
+    fn a_huge_direction_count_poses_over_the_frames_the_table_has() {
+        let mut e = Engine::new_for_test();
+        spawn_box(&mut e, false, Vec3::new(4.0, 4.0, 0.0));
+        // 16 frames claiming four billion directions: `vec![anchor; dirs]`
+        // asked for 32 GB.
+        let mut t = box_table(false, Some(SpriteAxes::directions(16)));
+        t.axes = Some(SpriteAxes::directions(4_000_000_000));
+        assert!(t.validate(None).is_err());
+        e.frame_tables.insert("box".into(), t);
+        assert!(e.sprite_pose("box", 180.0 * DEG, 0.0, 0.0));
+        let s = sprite(&e);
+        assert_eq!(s.frame, 8.0, "posed as the 16 directions it holds");
+        assert_eq!(s.anchor, Vec2::new(0.5, 0.75));
     }
 
     #[test]

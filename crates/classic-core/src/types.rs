@@ -291,6 +291,11 @@ impl FrameTable {
             if !crate::vehicle_def::SUPPORTED_DIRECTIONS.contains(&axes.directions) {
                 errs.push(format!("axes: directions {} not supported", axes.directions));
             }
+            for (name, ax) in [("pitch", axes.pitch), ("roll", axes.roll)] {
+                if ax.is_some_and(|ax| !ax.is_ordered()) {
+                    errs.push(format!("axes: {name} needs finite min_deg <= max_deg"));
+                }
+            }
             let (need, have) = (axes.frame_count() as usize, self.frames.len());
             if have < need {
                 errs.push(format!("axes need {need} frames, the table has {have}"));

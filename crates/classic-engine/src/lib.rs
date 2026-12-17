@@ -398,6 +398,15 @@ pub struct Engine {
     /// The goal heading of each in-flight pose route request
     /// (`vehicle_goto_pose`), by request id.
     vehicle_pose_goals: HashMap<u64, f32>,
+    /// What each in-flight vehicle route request asked for, by request id.
+    vehicle_goto_requests: HashMap<u64, vehicle::GotoRequest>,
+    /// The id of each vehicle's newest in-flight route request: an older
+    /// one's result is dropped when it arrives.
+    vehicle_goto_latest: HashMap<hecs::Entity, u64>,
+    /// Counts the vehicle block changes (`vehicle_blocks_changed`): a route
+    /// requested under an older count is checked against the blocks before
+    /// it is installed.
+    vehicle_blocks_gen: u64,
     /// The single in-flight (or cached) vehicle reachability probe, if any.
     preview_probe: Option<vehicle::PreviewProbe>,
     /// Next background-task id handed to a guest.

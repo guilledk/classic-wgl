@@ -18,7 +18,7 @@
 //     flat [x0, y0, x1, y1, …] tile rects blocked for this search only)
 // Replies (to the main thread):
 //   { type: "result", id, path: Int32Array | null }           — flat [x0,y0,…]
-//      where `path` is null when no route exists.
+//      where `path` is null when no route exists, or the search trapped.
 
 var exports = null;
 var memory = null;
@@ -113,13 +113,27 @@ function handle(msg) {
     }
 }
 
+// Handle a message; a search the wasm traps in (a panic or an exhausted heap
+// is `unreachable`) replies "no route" for its id, so the request does not
+// stay pending for good and the messages after it are still handled.
+function handleContained(msg) {
+    try {
+        handle(msg);
+    } catch (err) {
+        console.error("classic pathfinder worker: " + msg.type + " failed: " + err);
+        if (msg.type === "find" || msg.type === "findVehicle") {
+            self.postMessage({ type: "result", id: msg.id, path: null });
+        }
+    }
+}
+
 self.onmessage = function (e) {
     var msg = e.data;
     if (msg.type === "init") {
         WebAssembly.instantiate(msg.wasm, {}).then(function (r) {
             exports = r.instance.exports;
             memory = exports.memory;
-            while (pending.length) handle(pending.shift());
+            while (pending.length) handleContained(pending.shift());
         });
         return;
     }
@@ -127,5 +141,5 @@ self.onmessage = function (e) {
         pending.push(msg);
         return;
     }
-    handle(msg);
+    handleContained(msg);
 };

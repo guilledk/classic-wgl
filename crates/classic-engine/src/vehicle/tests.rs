@@ -681,6 +681,39 @@ fn wrap_pi_bounds_angles() {
 }
 
 #[test]
+fn wrap_pi_is_total() {
+    use std::f32::consts::{PI, TAU};
+    // the boundary is kept as given, on both sides
+    assert_eq!(wrap_pi(PI), PI);
+    assert_eq!(wrap_pi(-PI), -PI);
+    assert_eq!(wrap_pi(1.25), 1.25);
+    assert_eq!(wrap_pi(-0.0).to_bits(), (-0.0f32).to_bits());
+    assert!((wrap_pi(PI + 0.5) - (0.5 - PI)).abs() < 1e-5);
+    assert!((wrap_pi(-PI - 0.5) - (PI - 0.5)).abs() < 1e-5);
+    assert!((wrap_pi(0.5 + 5.0 * TAU) - 0.5).abs() < 1e-4);
+    // the same angle as the subtract-in-a-loop wrap gave
+    for i in -2000..=2000 {
+        let a = i as f32 * 0.037;
+        let mut want = a;
+        while want > PI {
+            want -= TAU;
+        }
+        while want < -PI {
+            want += TAU;
+        }
+        assert!((wrap_pi(a) - want).abs() < 1e-4, "{a}: {} vs {want}", wrap_pi(a));
+    }
+    // past 2^27 rad `a - TAU == a`: these looped for ever
+    for a in [1e10f32, -1e10, 1e30, -1e30, f32::MAX, f32::MIN] {
+        let w = wrap_pi(a);
+        assert!((-PI..=PI).contains(&w), "{a} wrapped to {w}");
+    }
+    for a in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(wrap_pi(a), 0.0);
+    }
+}
+
+#[test]
 fn lerp_dir2_interpolates_between_frames() {
     let vals = [
         [0.0, 0.0],
@@ -2152,6 +2185,41 @@ fn an_unreachable_pose_is_refused() {
 }
 
 #[test]
+fn a_runaway_speed_or_turn_rate_plans_at_a_bounded_radius() {
+    use classic_core::pathfinder::MAX_TURN_RADIUS;
+    let mut engine = engine_with_rover();
+    let ve = engine.names["rover"];
+    let speed = engine.world.get::<&IsoVehicle>(ve).unwrap().speed;
+    // a speed that is not a speed is refused, and the old one kept
+    for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -1.0] {
+        assert!(!engine.vehicle_set_speed("rover", bad), "{bad}");
+        assert_eq!(engine.world.get::<&IsoVehicle>(ve).unwrap().speed, speed);
+    }
+    assert!(!engine.vehicle_set_speed("nope", 1.0));
+    assert!(engine.vehicle_set_speed("rover", 0.0), "stopped is a speed");
+    // finite but absurd: the radius (`speed / turn_rate`) was unbounded, and
+    // the search sampled its arcs every 0.1 tile
+    assert!(engine.vehicle_set_speed("rover", 1e12));
+    assert_eq!(
+        super::control::pose_turn_radius(&engine.world.get::<&IsoVehicle>(ve).unwrap()),
+        MAX_TURN_RADIUS
+    );
+    let t = std::time::Instant::now();
+    let poll = goto_pose_sync(&mut engine, 32.5, 24.5, 180.0);
+    assert!(!matches!(poll, VehicleGotoPoll::Pending), "a route or no path");
+    assert!(t.elapsed().as_secs() < 30, "the search returns: {:?}", t.elapsed());
+    // a def turn rate at or near zero (or NaN) plans at the maximum too
+    assert!(engine.vehicle_set_speed("rover", speed));
+    for rate in [0.0, 1e-9, -1.0, f32::NAN] {
+        let mut v = engine.world.get::<&mut IsoVehicle>(ve).unwrap();
+        v.turn_rate = rate;
+        assert_eq!(super::control::pose_turn_radius(&v), MAX_TURN_RADIUS, "{rate}");
+    }
+    let poll = goto_pose_sync(&mut engine, 32.5, 24.5, 180.0);
+    assert!(!matches!(poll, VehicleGotoPoll::Pending), "a route or no path");
+}
+
+#[test]
 fn a_block_owner_drives_through_its_block_and_no_one_else_does() {
     // A wall across the map at x = 24, owned by `lrv`.
     let mut engine = engine_with_wide_body();
@@ -2236,6 +2304,105 @@ fn losing_a_blocks_ownership_replans_the_route_through_it() {
     );
 }
 
+/// Whether `lrv`'s installed route is clear on the shared vehicle grid.
+fn installed_route_clear(engine: &Engine) -> bool {
+    let v = engine.world.get::<&IsoVehicle>(engine.names["lrv"]).unwrap();
+    let cells: Vec<(i32, i32)> = v.path.iter().map(|c| (c[0], c[1])).collect();
+    let snap = &engine.vehicle_nav_snapshot;
+    classic_core::pathfinder::route_clear(&snap.structural, 48, 48, &cells, &search_footprint(&v))
+}
+
+#[test]
+fn a_route_searched_before_a_block_is_checked_when_it_is_installed() {
+    let mut engine = engine_with_wide_body();
+    engine.set_synchronous_workers(true);
+    let ve = engine.names["lrv"];
+    // searched on the open map (the straight row 10), not polled yet
+    let VehicleGotoSubmit::Submitted(id) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    // a wall across that route, with a way round to the south
+    engine.set_vehicle_block(1, &[[30, 0, 30, 20]]);
+    let VehicleGotoPoll::Accepted(path) = engine.vehicle_goto_poll(id) else {
+        panic!("searched again, round the wall");
+    };
+    assert_eq!(path.last(), Some(&[40, 10]));
+    assert!(path.iter().any(|c| c[1] > 20), "round the wall, not through it: {path:?}");
+    assert_eq!(engine.world.get::<&IsoVehicle>(ve).unwrap().path, path);
+    assert!(installed_route_clear(&engine));
+    assert!(matches!(engine.vehicle_goto_poll(id), VehicleGotoPoll::Pending), "taken once");
+
+    // no way round: the stale route is refused, not installed
+    assert!(engine.vehicle_stop("lrv"));
+    engine.clear_vehicle_block(1);
+    let VehicleGotoSubmit::Submitted(id) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    engine.set_vehicle_block(1, &[[30, 0, 30, 47]]);
+    assert!(matches!(engine.vehicle_goto_poll(id), VehicleGotoPoll::NoPath));
+    assert!(engine.world.get::<&IsoVehicle>(ve).unwrap().path.is_empty());
+
+    // an owner change cuts a route the same way: searched through the wall
+    // while `lrv` owned it, installed after it was given away
+    assert!(engine.spawn_vehicle("lrv", "other", 5.5, 30.5));
+    assert!(engine.set_vehicle_block_owner(1, Some("lrv")));
+    let VehicleGotoSubmit::Submitted(id) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    assert!(engine.set_vehicle_block_owner(1, Some("other")));
+    assert!(matches!(engine.vehicle_goto_poll(id), VehicleGotoPoll::NoPath));
+    assert!(engine.world.get::<&IsoVehicle>(ve).unwrap().path.is_empty());
+
+    // a block change the route is clear of installs it as it came
+    assert!(engine.set_vehicle_block_owner(1, Some("lrv")));
+    let VehicleGotoSubmit::Submitted(id) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    engine.set_vehicle_block(2, &[[10, 40, 12, 42]]);
+    let VehicleGotoPoll::Accepted(path) = engine.vehicle_goto_poll(id) else { panic!() };
+    assert!(path.iter().all(|c| c[1] == 10), "the straight route: {path:?}");
+}
+
+#[test]
+fn a_superseded_route_request_is_dropped() {
+    let mut engine = engine_with_wide_body();
+    engine.set_synchronous_workers(true);
+    let ve = engine.names["lrv"];
+    let goal = |engine: &Engine| engine.world.get::<&IsoVehicle>(ve).unwrap().path.last().copied();
+    // two commands, answered in either order: the later one is the route
+    let VehicleGotoSubmit::Submitted(old) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    let VehicleGotoSubmit::Submitted(new) = engine.vehicle_goto("lrv", 20, 30) else { panic!() };
+    assert!(matches!(engine.vehicle_goto_poll(old), VehicleGotoPoll::NoPath), "superseded");
+    assert_eq!(goal(&engine), None, "nothing installed for it");
+    assert!(matches!(engine.vehicle_goto_poll(new), VehicleGotoPoll::Accepted(_)));
+    assert_eq!(goal(&engine), Some([20, 30]));
+    let VehicleGotoSubmit::Submitted(old) = engine.vehicle_goto("lrv", 40, 10) else { panic!() };
+    let VehicleGotoSubmit::Submitted(new) = engine.vehicle_goto("lrv", 20, 40) else { panic!() };
+    assert!(matches!(engine.vehicle_goto_poll(new), VehicleGotoPoll::Accepted(_)));
+    assert!(matches!(engine.vehicle_goto_poll(old), VehicleGotoPoll::NoPath), "answered late");
+    assert_eq!(goal(&engine), Some([20, 40]));
+
+    // Driving to (40, 10), a new command to (20, 30) is in flight when a
+    // wall cuts the old route.  The re-plan toward the OLD goal used to get
+    // the later id and, auto-polled, overwrite the new command's route.
+    assert!(engine.vehicle_teleport("lrv", 5.5, 10.5));
+    assert!(matches!(goto_sync(&mut engine, "lrv", 40, 10), VehicleGotoPoll::Accepted(_)));
+    let VehicleGotoSubmit::Submitted(new) = engine.vehicle_goto("lrv", 20, 30) else { panic!() };
+    engine.set_vehicle_block(1, &[[30, 0, 30, 20]]);
+    assert_eq!(goal(&engine), None, "the cut route is dropped");
+    assert!(matches!(engine.vehicle_goto_poll(new), VehicleGotoPoll::Accepted(_)));
+    for _ in 0..3 {
+        engine.time.delta = 1.0 / 60.0;
+        engine.update_vehicles();
+    }
+    assert_eq!(goal(&engine), Some([20, 30]), "the newer command stands");
+    assert!(installed_route_clear(&engine));
+
+    // a re-plan in flight is superseded by a command like any request
+    assert!(engine.vehicle_teleport("lrv", 5.5, 10.5));
+    engine.clear_vehicle_block(1);
+    assert!(matches!(goto_sync(&mut engine, "lrv", 40, 10), VehicleGotoPoll::Accepted(_)));
+    engine.set_vehicle_block(1, &[[30, 0, 30, 20]]);
+    assert!(matches!(goto_sync(&mut engine, "lrv", 20, 30), VehicleGotoPoll::Accepted(_)));
+    for _ in 0..3 {
+        engine.time.delta = 1.0 / 60.0;
+        engine.update_vehicles();
+    }
+    assert_eq!(goal(&engine), Some([20, 30]));
+}
+
 #[test]
 fn a_v1_vehicle_keeps_its_tilt_dead_zone() {
     // a v1 lrv baked at 3 pitch / roll levels (±20°: 10° half steps) on a
@@ -2268,4 +2435,26 @@ fn a_v1_vehicle_keeps_its_tilt_dead_zone() {
     assert!(!engine.hull_tilt_continuous(ve));
     let p = engine.world.get::<&IsoVehicle>(ve).unwrap().pitch.to_degrees();
     assert!((p - 3.7).abs() < 0.5, "v1 pitch {p}");
+}
+
+#[test]
+fn despawning_a_v1_vehicle_takes_its_wheels_and_tires() {
+    let mut engine = engine_with_lrvtest_like_map(None);
+    let (mut def, anchors) = lrv_def_real();
+    def.tires = ["tire_fl", "tire_fr"]
+        .map(|n| VehiclePartDef { name: n.into(), texture: "lrvTire".into() })
+        .into();
+    insert_lrv(&mut engine, (def, anchors));
+    let census = |e: &Engine| (e.world.len(), e.names.len(), e.name_order.len());
+    let empty = census(&engine);
+    for round in 0..3 {
+        assert!(engine.spawn_vehicle("lrv", "lrv", 5.5, 10.5), "round {round}");
+        let parts = engine.vehicle_part_entities("lrv");
+        assert_eq!(parts.len(), 7, "the body, four wheels and two tires");
+        assert!(engine.despawn_named("lrv"));
+        assert!(parts.iter().all(|&e| !engine.world.contains(e)), "a part is still alive");
+        let left: Vec<_> = engine.names.keys().filter(|n| n.starts_with("lrv")).collect();
+        assert!(left.is_empty(), "names left registered: {left:?}");
+        assert_eq!(census(&engine), empty, "round {round}");
+    }
 }

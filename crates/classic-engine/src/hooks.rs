@@ -220,15 +220,20 @@ impl Engine {
     }
 
     /// Despawn a named entity and drop its name registration.  A vehicle
-    /// takes the lights and emitters its def gave it with it.
+    /// takes its part sprites (v1 wheels and tires, v2 layers) and the lights
+    /// and emitters its def gave it with it, so its name can be spawned again.
     pub fn despawn_named(&mut self, name: &str) -> bool {
         let Some(&entity) = self.names.get(name) else { return false };
-        for attachment in self.vehicle_attachments(entity) {
-            self.despawn_named(&attachment);
-        }
+        let mut owned = self.vehicle_attachments(entity);
+        owned.extend(self.vehicle_part_names(entity));
         self.names.remove(name);
         self.name_order.retain(|n| n != name);
         let _ = self.world.despawn(entity);
+        // `name` is gone by now, so a part list naming the vehicle itself (its
+        // hull layer does) or a cycle of scene-declared parts ends here.
+        for part in owned {
+            self.despawn_named(&part);
+        }
         true
     }
 

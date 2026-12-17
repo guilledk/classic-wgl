@@ -164,7 +164,7 @@ pub(super) fn clip_frame(def: &ClipDef, play: &ClipPlay) -> (u32, bool) {
         ((k % n as u64) as u32, false)
     };
     let local = if play.speed < 0.0 { n - 1 - local } else { local };
-    (def.start + local, done)
+    (def.start.saturating_add(local), done)
 }
 
 /// A layer's clip by name; `fire` on a turret is its fire frames.
@@ -253,7 +253,7 @@ impl Engine {
             }
         };
 
-        let mut states = Vec::with_capacity(def.layers.len());
+        let mut states: Vec<VehicleLayerState> = Vec::with_capacity(def.layers.len());
         let mut body_sprite = None;
         for (i, l) in def.layers.iter().enumerate() {
             let entity = Self::vehicle_layer_entity(entity_name, l);
@@ -280,6 +280,13 @@ impl Engine {
                 body_sprite = Some(sprite);
             } else {
                 if self.names.contains_key(&entity) {
+                    // Bail out whole: take back the layers spawned so far,
+                    // or they stay drawn under names nothing owns.
+                    for s in &states {
+                        if s.def_index != hull_index {
+                            self.despawn_named(&s.entity);
+                        }
+                    }
                     return false;
                 }
                 let e = self.world.spawn((sprite, Transform::new(Vec3::new(x, y, 0.0), Vec3::ONE)));
@@ -394,7 +401,7 @@ impl Engine {
                     let dz = terrain.ground(px, py) - z_turret;
                     let elev = dz.atan2(dist_m.max(1e-3));
                     s.pitch = match l.pitch {
-                        Some(ax) => elev.clamp(ax.min().to_radians(), ax.max_deg.to_radians()),
+                        Some(ax) => ax.clamp(elev),
                         None => 0.0,
                     };
                 }
@@ -615,7 +622,7 @@ impl Engine {
             s.yaw_target = wrap_pi(yaw_deg.to_radians());
             let pitch = pitch_deg.to_radians();
             s.pitch = match def.layers.get(s.def_index).and_then(|l| l.pitch) {
-                Some(ax) => pitch.clamp(ax.min().to_radians(), ax.max_deg.to_radians()),
+                Some(ax) => ax.clamp(pitch),
                 None => 0.0,
             };
         })

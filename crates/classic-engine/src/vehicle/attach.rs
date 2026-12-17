@@ -57,6 +57,16 @@ impl Engine {
         self.world.get::<&IsoVehicle>(ve).map(|v| v.attachments.clone()).unwrap_or_default()
     }
 
+    /// The entity names of vehicle entity `ve`'s part sprites: its v1 wheels
+    /// and tires and its v2 layers (the hull layer is the vehicle itself, so
+    /// its own name is among them).  Empty for anything else; for
+    /// [`Engine::despawn_named`].
+    pub(crate) fn vehicle_part_names(&self, ve: hecs::Entity) -> Vec<String> {
+        let Ok(v) = self.world.get::<&IsoVehicle>(ve) else { return Vec::new() };
+        let names = v.wheel_entities.iter().chain(v.tire_entities.iter());
+        names.chain(v.layers.iter().map(|s| &s.entity)).filter(|n| !n.is_empty()).cloned().collect()
+    }
+
     /// The factor a light or emitter on `parent`'s socket `node` is scaled
     /// by: the vehicle's emissive strength up to 1 (`1` off a socket, for
     /// anything but a vehicle, or a vehicle never given one; wheel dust,
