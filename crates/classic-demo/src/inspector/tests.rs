@@ -532,3 +532,26 @@ fn at_pixel_ratio_2_rows_and_picks_land_on_the_same_points() {
     click(&mut engine, Vec2::new(615.0, 355.0));
     assert_eq!(state.borrow().inspector.selected_entity(), Some("demo::probe"));
 }
+
+/// The ROM panel shows 16 characters of the published `sha256`, a string
+/// the engine does not validate: a non-ASCII or short one must not panic.
+#[test]
+fn a_rom_hash_is_cut_on_a_character_boundary() {
+    let hex = "0123456789abcdef0123456789abcdef";
+    assert_eq!(detail::short_hash(hex), "0123456789abcdef");
+    assert_eq!(detail::short_hash("abc"), "abc");
+    assert_eq!(detail::short_hash(""), "");
+    // Byte 16 falls inside the two-byte `é`.
+    let odd = "0123456789abcdeé0123";
+    assert!(!odd.is_char_boundary(16));
+    assert_eq!(detail::short_hash(odd), "0123456789abcdeé");
+    assert_eq!(detail::short_hash(&"ß".repeat(40)), "ß".repeat(16));
+
+    let (mut engine, _state) = fixture();
+    for (sha, shown) in [(odd, "0123456789abcdeé"), ("ab", "ab"), (hex, "0123456789abcdef")] {
+        engine.loaded_roms[0].sha256 = Some(sha.to_string());
+        let rows = detail::build(&engine, &Selection::Rom(0), 0);
+        let row = rows.iter().find(|r| r.text.starts_with("sha256")).expect("a sha256 row");
+        assert_eq!(row.text, format!("sha256       {shown}"));
+    }
+}

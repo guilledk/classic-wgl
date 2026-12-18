@@ -11,7 +11,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
-use crate::{FrameSize, InputState, Platform, WebScale};
+use crate::{FrameSize, InputState, Platform, WebScale, FALLBACK_MAX_BACKING_DIM};
 
 pub struct WebPlatform {
     canvas: HtmlCanvasElement,
@@ -20,8 +20,23 @@ pub struct WebPlatform {
     raw: WebGl2RenderingContext,
     input: Rc<RefCell<InputState>>,
     /// `window.devicePixelRatio` (the backing-store resolution) and the UI
-    /// scale (the pinned ratio, else the dpr), re-read on every `resize`.
+    /// scale (the pinned ratio, else the dpr), re-read on every `resize`
+    /// and capped to the context's size limit (`WebScale::capped`).
     scale: Rc<Cell<WebScale>>,
+}
+
+/// The largest backing-store side this context can draw into: the smaller
+/// of `MAX_RENDERBUFFER_SIZE` (the drawing buffer, the engine's depth
+/// attachments) and `MAX_TEXTURE_SIZE` (its full-size colour targets), or
+/// [`FALLBACK_MAX_BACKING_DIM`] when the context reports neither.
+fn max_backing_dim(gl: &WebGl2RenderingContext) -> u32 {
+    [WebGl2RenderingContext::MAX_RENDERBUFFER_SIZE, WebGl2RenderingContext::MAX_TEXTURE_SIZE]
+        .into_iter()
+        .filter_map(|p| gl.get_parameter(p).ok()?.as_f64())
+        .filter(|v| v.is_finite() && *v >= 1.0)
+        .map(|v| v as u32)
+        .min()
+        .unwrap_or(FALLBACK_MAX_BACKING_DIM)
 }
 
 /// The canvas's current view: its backing store is `CSS size × dpr`
@@ -74,7 +89,11 @@ impl WebPlatform {
         // element's style so a larger backing store never grows the
         // layout); the UI scale only divides the logical view out of it.
         // Re-run on `resize`, which also fires when the browser zoom or the
-        // display's devicePixelRatio changes.
+        // display's devicePixelRatio changes.  A backing store over the
+        // context's size limit (a dpr-3 phone, a zoomed 4K window) lowers
+        // the effective ratio instead (`WebScale::capped`): same layout,
+        // softer picture.
+        let max_backing = max_backing_dim(&raw);
         let pinned = pixel_ratio.map(|r| crate::clamp_pixel_ratio(r as f64));
         let scale = Rc::new(Cell::new(WebScale::new(1.0, pinned)));
         {
@@ -84,7 +103,11 @@ impl WebPlatform {
                 let Some(w) = web_sys::window() else { return };
                 let css_w = w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1024.0);
                 let css_h = w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(768.0);
-                let s = WebScale::new(w.device_pixel_ratio(), pinned);
+                let s = WebScale::new(w.device_pixel_ratio(), pinned).capped(
+                    css_w as f32,
+                    css_h as f32,
+                    max_backing,
+                );
                 scale_for_resize.set(s);
                 let style = canvas_for_resize.style();
                 let _ = style.set_property("width", &format!("{css_w}px"));
@@ -99,7 +122,8 @@ impl WebPlatform {
                 let view = canvas_size(&canvas, s);
                 classic_core::cl_info!(
                     classic_core::instrument::Chan::Platform,
-                    "web: devicePixelRatio {}, ui scale {}{}: canvas {}x{} px, view {:.1}x{:.1} pt",
+                    "web: devicePixelRatio {} (effective {}, backing limit {max_backing}), ui scale {}{}: canvas {}x{} px, view {:.1}x{:.1} pt",
+                    window.device_pixel_ratio(),
                     s.dpr,
                     s.ui_scale,
                     if pinned.is_some() { " (pinned)" } else { "" },

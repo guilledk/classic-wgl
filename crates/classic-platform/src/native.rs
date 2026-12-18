@@ -22,7 +22,7 @@ use winit::keyboard::PhysicalKey;
 use winit::raw_window_handle::{HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
 
-use crate::{FrameSize, InputState, Platform};
+use crate::{FrameSize, InputState, Platform, WindowSize};
 
 struct GlWindow {
     #[allow(dead_code)]
@@ -36,10 +36,14 @@ struct GlWindow {
 /// opens at 1280x720 points, and each frame's [`FrameSize`] and mouse
 /// position divide the physical surface by the display scale
 /// (`Window::scale_factor`, tracked through `ScaleFactorChanged`) unless
-/// [`NativePlatform::with_pixel_ratio`] pins one.
+/// [`NativePlatform::with_pixel_ratio`] pins one.  A pinned ratio or a
+/// forced drawable ([`NativePlatform::with_drawable_size`]) opens the
+/// window in exact pixels instead ([`crate::initial_window_size`]), so the
+/// view does not depend on the display.
 #[derive(Default)]
 pub struct NativePlatform {
     pixel_ratio: Option<f32>,
+    drawable: (Option<u32>, Option<u32>),
 }
 
 impl NativePlatform {
@@ -52,6 +56,14 @@ impl NativePlatform {
     /// follows the display.
     pub fn with_pixel_ratio(mut self, pixel_ratio: Option<f32>) -> Self {
         self.pixel_ratio = pixel_ratio.map(|r| crate::clamp_pixel_ratio(r as f64));
+        self
+    }
+
+    /// Force the drawable's width and / or height in physical pixels
+    /// (`CLASSIC_WIDTH` / `CLASSIC_HEIGHT`, which the engine lays its view
+    /// out from): the window is then requested at that size.
+    pub fn with_drawable_size(mut self, width: Option<u32>, height: Option<u32>) -> Self {
+        self.drawable = (width, height);
         self
     }
 }
@@ -83,6 +95,7 @@ impl Platform for NativePlatform {
             init: false,
             prev_time: Instant::now(),
             pinned_ratio: self.pixel_ratio,
+            window_size: crate::initial_window_size(self.pixel_ratio, self.drawable),
         };
         let _ = el.run_app(&mut app);
     }
@@ -94,6 +107,10 @@ struct NativeWindowState {
     /// Logical points -> physical pixels: the pinned ratio, else the
     /// window's scale factor (updated on `ScaleFactorChanged`).
     pixel_ratio: f32,
+    /// The drawable to keep across a display-scale change: set when the
+    /// window was requested in pixels (a pinned ratio / forced drawable),
+    /// then following `Resized`.
+    fixed_px: Option<winit::dpi::PhysicalSize<u32>>,
 }
 
 struct NativeApp<F> {
@@ -103,6 +120,8 @@ struct NativeApp<F> {
     init: bool,
     prev_time: Instant,
     pinned_ratio: Option<f32>,
+    /// What the window is requested at ([`crate::initial_window_size`]).
+    window_size: WindowSize,
 }
 
 impl<F> ApplicationHandler for NativeApp<F>
@@ -112,11 +131,18 @@ where
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if !self.init {
             self.init = true;
+            // Points when following the display; exact pixels when the ratio
+            // is pinned or the drawable forced (see `initial_window_size`).
+            let (size, fixed_px): (winit::dpi::Size, _) = match self.window_size {
+                WindowSize::Logical(w, h) => (winit::dpi::LogicalSize::new(w, h).into(), None),
+                WindowSize::Physical(w, h) => {
+                    let px = winit::dpi::PhysicalSize::new(w, h);
+                    (px.into(), Some(px))
+                }
+            };
             let window = event_loop
                 .create_window(
-                    WindowAttributes::default()
-                        .with_title("classic-wgl")
-                        .with_inner_size(winit::dpi::LogicalSize::new(1280, 720)),
+                    WindowAttributes::default().with_title("classic-wgl").with_inner_size(size),
                 )
                 .expect("create window");
             window.set_cursor_visible(false);
@@ -127,11 +153,14 @@ where
                 .unwrap_or_else(|| crate::clamp_pixel_ratio(window.scale_factor()));
             classic_core::cl_info!(
                 classic_core::instrument::Chan::Platform,
-                "native: scale factor {} -> pixel ratio {pixel_ratio}{}",
+                "native: scale factor {} -> pixel ratio {pixel_ratio}{}, window {:?} -> {}x{} px",
                 window.scale_factor(),
-                if self.pinned_ratio.is_some() { " (pinned)" } else { "" }
+                if self.pinned_ratio.is_some() { " (pinned)" } else { "" },
+                self.window_size,
+                window.inner_size().width,
+                window.inner_size().height
             );
-            self.state = Some(NativeWindowState { window, glw, pixel_ratio });
+            self.state = Some(NativeWindowState { window, glw, pixel_ratio, fixed_px });
         }
     }
 
@@ -148,14 +177,22 @@ where
 
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+            WindowEvent::ScaleFactorChanged { scale_factor, mut inner_size_writer } => {
                 // winit resizes the window to the new scale; `Resized`
                 // follows with the new physical size.
                 if !pinned {
                     state.pixel_ratio = crate::clamp_pixel_ratio(scale_factor);
                 }
+                // A window requested in pixels keeps its drawable instead
+                // (on Wayland the scale only arrives after creation).
+                if let Some(px) = state.fixed_px {
+                    let _ = inner_size_writer.request_inner_size(px);
+                }
             }
             WindowEvent::Resized(size) => {
+                if state.fixed_px.is_some() {
+                    state.fixed_px = Some(size);
+                }
                 let w = NonZeroU32::new(size.width.max(1)).unwrap();
                 let h = NonZeroU32::new(size.height.max(1)).unwrap();
                 glw.surface.resize(&glw.context, w, h);

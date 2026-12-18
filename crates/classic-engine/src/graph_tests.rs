@@ -281,3 +281,72 @@ fn a_wrapped_polyline_has_no_seam_gap() {
 fn a_wrapped_envelope_has_no_seam_gap() {
     streamed_ramp_is_continuous(1 << 14, 40_000, GraphMode::Envelope);
 }
+
+/// A series' GPU mirror is built in the middle of the UI phase, just before
+/// the plot grid draws with shared-VAO geometry: creating one must leave the
+/// shared VAO bound, not none.
+#[test]
+fn creating_a_series_mirror_keeps_the_shared_vao_bound() {
+    use glow::HasContext;
+
+    let Some((platform, mut engine)) = gl_engine(64, 64, 1.0) else { return };
+    Frame::render(&platform, &mut engine);
+    let gfx = engine.gfx.as_ref().unwrap();
+    let bound = || unsafe { gfx.gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING) };
+    let shared = bound();
+    assert_ne!(shared, 0, "a frame leaves the shared VAO bound");
+    let (x, y) = sine(64);
+    let mut buf = SeriesBuf::from_points(&x, &y);
+    let gpu = gfx.create_series_gpu(&mut buf);
+    assert_eq!(bound(), shared, "the mirror's own VAO setup leaked out");
+    gpu.delete(&gfx.gl);
+}
+
+/// One sample far above a flat signal, zoomed out to an envelope: whatever
+/// sub-pixel phase its bucket lands on, a pixel column under that bucket is
+/// filled to the spike's height (and `auto_y` frames it), not to the height
+/// of a ramp toward the flat neighbours.
+#[test]
+fn an_envelope_draws_a_one_bucket_spike_at_full_height() {
+    let (w, h) = (400.0, 200.0);
+    let n = 1usize << 15;
+    for ratio in [1.0f32, 2.0] {
+        for spike in [5_000usize, 9_041, 13_333, 16_450, 21_777, 27_002] {
+            let Some((platform, mut engine)) = gl_engine(w as u32, h as u32, ratio) else {
+                return;
+            };
+            let x: Vec<f32> = (0..n).map(|i| i as f32).collect();
+            let mut y = vec![0.0f32; n];
+            y[spike] = 1.0;
+            engine.set_graph_data("spike", &x, &y);
+            let view = GraphView { x_min: 0.0, x_max: (n - 1) as f64, auto_y: true, ..view0() };
+            let elem = spawn(&mut engine, w, h, "spike", view);
+            let f = Frame::render(&platform, &mut engine);
+            let v = engine.world.get::<&GraphRender>(elem.plot).unwrap().view;
+            assert!(v.y_max > 1.0 && v.y_max < 1.2, "auto_y fits the spike: {v:?}");
+            let (pw, ph) = (w - 2.0 * PAD, h - 2.0 * PAD);
+            let s: &SeriesBuf = engine.graph_series("spike").unwrap();
+            let sel = s.select(v.x_min, v.x_max, pw * ratio);
+            assert_eq!(sel.mode, GraphMode::Envelope);
+            // The spike bucket's x extent, in physical pixel columns.
+            let size = 1usize << sel.level;
+            let b0 = (spike / size * size) as f64;
+            let col = |xd: f64| {
+                ((PAD as f64 + (xd - v.x_min) / (v.x_max - v.x_min) * pw as f64) * ratio as f64)
+                    .floor() as i32
+            };
+            let (c0, c1) = (col(b0), col(b0 + size as f64 - 1.0));
+            // A row 90% of the way up the spike; a band this tall draws at
+            // `envelope_alpha`, so "filled" is red well over the frame's.
+            let row = (y_px(0.9, v.y_min, v.y_max, ph) * ratio).floor() as i32;
+            let red = |c: i32, r: i32| f.rgba[(((f.h - 1 - r) * f.w + c) * 4) as usize];
+            let filled: Vec<u8> = (c0..=c1).map(|c| red(c, row)).collect();
+            assert!(
+                filled.iter().any(|&r| r > 60),
+                "@{ratio} spike {spike}: columns {c0}..={c1} at row {row}: {filled:?}"
+            );
+            // Away from the spike only the flat line is drawn.
+            assert!(red(c0 - 8, row) < 8 && red(c1 + 8, row) < 8, "@{ratio} spike {spike}");
+        }
+    }
+}

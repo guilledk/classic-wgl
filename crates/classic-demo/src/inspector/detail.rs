@@ -107,10 +107,7 @@ fn rom_rows(engine: &Engine, i: usize, entity_count: usize) -> Vec<Row> {
         )),
         info(format!("trusted      {}   host_features {}", m.trusted, m.host_features)),
         info(format!("state        {}   entities {entity_count}", m.state)),
-        info(format!(
-            "sha256       {}",
-            entry.sha256.as_deref().map_or("(unknown)", |s| &s[..s.len().min(16)])
-        )),
+        info(format!("sha256       {}", entry.sha256.as_deref().map_or("(unknown)", short_hash))),
         heading("Resources"),
     ];
     let sum = |map: &std::collections::BTreeMap<String, std::sync::Arc<[u8]>>| {
@@ -138,6 +135,13 @@ fn rom_rows(engine: &Engine, i: usize, entity_count: usize) -> Vec<Row> {
     }
     rows.push(info(format!("  total       {:>4} blobs", res.len())));
     rows
+}
+
+/// The first 16 characters of a hash for display.  `sha256` is a string
+/// from the published `roms.json`, not a checked digest: cut on a character
+/// boundary (a byte slice panics inside a multi-byte character).
+pub(super) fn short_hash(s: &str) -> &str {
+    s.char_indices().nth(16).map_or(s, |(i, _)| &s[..i])
 }
 
 fn display_ns(ns: &str) -> &str {

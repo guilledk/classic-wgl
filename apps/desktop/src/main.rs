@@ -206,9 +206,16 @@ fn main() {
     let mut frame_count: u64 = 0;
 
     // The window follows the display's scale factor (logical points on a
-    // HiDPI screen) unless `CLASSIC_PIXEL_RATIO` pins it.
+    // HiDPI screen) unless `CLASSIC_PIXEL_RATIO` pins it.  A pinned ratio
+    // (also the 1 of a `CLASSIC_TEST` / golden run) or a forced drawable
+    // (`CLASSIC_WIDTH` / `CLASSIC_HEIGHT`) opens it in exact pixels, so the
+    // view is the same number of points on any display.
     let platform = classic_platform::native::NativePlatform::new()
-        .with_pixel_ratio(config.pixel_ratio_override());
+        .with_pixel_ratio(config.pixel_ratio_override())
+        .with_drawable_size(
+            config.forced_width.map(|w| w as u32),
+            config.forced_height.map(|h| h as u32),
+        );
     let mut engine: Option<classic_engine::Engine> = None;
     let mut booted = false;
     let test_failed = Rc::new(Cell::new(false));

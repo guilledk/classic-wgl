@@ -3,8 +3,8 @@
 //! God-object orchestrator.  Contains the `Engine` struct, frame lifecycle,
 //! prefab init-* builders, editor tools, and the CLASSIC_TEST runner.
 //!
-//! `Engine`'s methods are split by concern: `lifecycle` (construction +
-//! `frame`), `hooks` (callback registration + the host API), `boot_api` (ROM
+//! `Engine`'s methods are split by concern: `construct` (`Engine::new`),
+//! `lifecycle` (`frame`), `hooks` (callback registration + the host API), `boot_api` (ROM
 //! boot and hydration), `render` (GPU rebuilds + sprite resolution) and `model`
 //! (3D glTF `Model` clip playback + draw prep).
 //!
@@ -39,6 +39,7 @@ pub mod ui;
 pub mod vehicle;
 
 mod boot_api;
+mod construct;
 mod dir_blend;
 #[cfg(test)]
 mod display_scale_tests;
@@ -1605,5 +1606,58 @@ mod tests {
         // Animator.target qualifies its entity segment and keeps the component name.
         let anim = *e.names.get("scene::anim").unwrap();
         assert_eq!(e.world.get::<&Animator>(anim).unwrap().target, "scene::rocket.IsoSprite");
+    }
+
+    /// A paused guest drains nothing, so nothing may queue for it: no click
+    /// or hover event from the paused interval, and the hover state is
+    /// reconciled with the pointer on the first unpaused frame.
+    #[test]
+    fn guest_events_do_not_queue_while_the_simulation_is_paused() {
+        let mut e = Engine::new_for_test();
+        for (name, x) in [("a", 100.0), ("b", 300.0)] {
+            assert!(e.spawn_named(name));
+            assert!(e.spawn_collider(name, x, 100.0, 80.0, 80.0));
+            assert!(e.subscribe(name));
+        }
+        let (on_a, on_b) = (glam::Vec2::new(140.0, 140.0), glam::Vec2::new(340.0, 140.0));
+        let mut platform = e.input.clone();
+        let mut frames = |e: &mut Engine, n: usize| {
+            for _ in 0..n {
+                e.frame(&mut platform, 640.0, 360.0, 1.0 / 60.0);
+            }
+        };
+        let drain = |e: &mut Engine| {
+            let mut out = Vec::new();
+            while let Some(ev) = e.poll_event() {
+                out.push((ev.kind, ev.name));
+            }
+            out
+        };
+        let (click, enter, exit) = (0u32, 1u32, 2u32);
+
+        // Unpaused: hover then click on `a` reach the queue.
+        e.scripted_input.click(on_a, 0);
+        frames(&mut e, 3);
+        assert_eq!(drain(&mut e), [(click, "a".to_string()), (enter, "a".to_string())]);
+
+        // Paused: clicks and hover changes over many frames queue nothing.
+        e.set_sim_paused(true);
+        for _ in 0..20 {
+            e.scripted_input.click(on_b, 0);
+            frames(&mut e, 3);
+            e.scripted_input.click(on_a, 0);
+            frames(&mut e, 3);
+        }
+        e.scripted_input.move_to(on_b);
+        frames(&mut e, 2);
+        assert_eq!(e.guest_events.len(), 0, "the paused interval queued events");
+
+        // Resumed: the hover catches up with the pointer, and new input flows.
+        e.set_sim_paused(false);
+        frames(&mut e, 1);
+        assert_eq!(drain(&mut e), [(exit, "a".to_string()), (enter, "b".to_string())]);
+        e.scripted_input.click(on_b, 0);
+        frames(&mut e, 3);
+        assert_eq!(drain(&mut e), [(click, "b".to_string())]);
     }
 }
