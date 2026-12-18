@@ -23,7 +23,7 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   (1/2/5 × 10^n), `view_to_px` / `px_to_view`, and a registered `Graph`
   component (`GraphRender` + `GraphSeriesRef` / `GraphStyle` /
   `GraphView` / `GraphAxes`) that names engine-held series and never
-  dumps their data.
+  dumps their data (#215).
 - Display scale: the engine now runs in logical points on HiDPI screens,
   so a 4K desktop at scale 2 shows the 1280×720-point window at full
   resolution instead of everything at half size.  Each platform converts
