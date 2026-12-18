@@ -72,8 +72,13 @@ once, at the boundary:
   on a dpr-2 screen is a 2x-larger view at full resolution).  `clientX/Y`,
   the pointer-lock `movementX/Y` and the wheel `deltaY` are CSS pixels,
   mapped × dpr / UI scale (a no-op unpinned).  The mouse clamp reads the
-  canvas size live, so a resize never leaves a stale clamp.  The boot logs
-  `web: devicePixelRatio X, ui scale Y: canvas WxH px, view WxH pt`.
+  canvas size live, so a resize never leaves a stale clamp.  A backing
+  store over the context's size limit (`min(MAX_RENDERBUFFER_SIZE,
+  MAX_TEXTURE_SIZE)`, else `FALLBACK_MAX_BACKING_DIM` = 4096) lowers the
+  **effective** dpr and the UI scale by one factor (`WebScale::capped`):
+  the logical view and the pointer mapping stay, only sharpness drops.
+  The boot logs `web: devicePixelRatio X (effective E, backing limit L),
+  ui scale Y: canvas WxH px, view WxH pt`.
   Browsers on X11 without `Xft.dpi` report dpr 1 even on 4K (winit reads
   EDID mm instead); `?pixel_ratio=` is the web's way out there.
 - **Headless:** `HeadlessPlatform::new(w, h)` takes physical pixels, and

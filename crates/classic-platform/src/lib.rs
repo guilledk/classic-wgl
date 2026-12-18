@@ -200,6 +200,12 @@ pub fn to_logical(physical: Vec2, pixel_ratio: f32) -> Vec2 {
     physical / pixel_ratio
 }
 
+/// The backing-store side limit the web backend assumes when the context
+/// does not report one (a lost context answers its size queries with
+/// nothing): 4096, twice what WebGL 2 guarantees (2048) and what every
+/// WebGL 2 device in practice supports.
+pub const FALLBACK_MAX_BACKING_DIM: u32 = 4096;
+
 /// The web canvas's two ratios.  `dpr` (`window.devicePixelRatio`) is the
 /// browser's device pixels per CSS pixel: it sets the canvas **resolution**
 /// (backing store = CSS size × `dpr`).  `ui_scale` is the engine's physical
@@ -208,6 +214,9 @@ pub fn to_logical(physical: Vec2, pixel_ratio: f32) -> Vec2 {
 /// a logical point is a CSS pixel; `?pixel_ratio=` pins only `ui_scale`, so
 /// it enlarges (or shrinks) the UI like native `CLASSIC_PIXEL_RATIO` while
 /// the canvas keeps rendering at the display's real resolution.
+///
+/// [`WebScale::capped`] lowers both together when the backing store would
+/// pass the GL size limit, so the picture gets softer and the layout stays.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WebScale {
     pub dpr: f32,
@@ -220,6 +229,29 @@ impl WebScale {
     pub fn new(dpr: f64, pinned: Option<f32>) -> Self {
         let dpr = clamp_pixel_ratio(dpr);
         Self { dpr, ui_scale: pinned.unwrap_or(dpr) }
+    }
+
+    /// This scale with its **effective** `dpr` lowered until neither side of
+    /// a `css_w`x`css_h` box's backing store passes `max_dim` pixels (the
+    /// context's `MAX_RENDERBUFFER_SIZE` / `MAX_TEXTURE_SIZE`).  Past that
+    /// limit the browser shrinks the drawing buffer behind a canvas that
+    /// still reports the size asked for, and the engine sizes its viewport
+    /// and render targets from the canvas.  `ui_scale` drops by the same
+    /// factor, so the logical view (`CSS × dpr / ui_scale`) and the pointer
+    /// mapping do not change: only the sharpness does.  A box within the
+    /// limit returns `self`.
+    ///
+    /// `ui_scale` stays at or above [`MIN_PIXEL_RATIO`] (the engine clamps
+    /// its ratio the same way), so a scale pinned that low on a canvas this
+    /// far over the limit gets a smaller view rather than an invalid ratio.
+    pub fn capped(self, css_w: f32, css_h: f32, max_dim: u32) -> Self {
+        let longest = css_w.max(css_h) * self.dpr;
+        let max = max_dim.max(1) as f32;
+        if longest.is_nan() || longest <= max {
+            return self;
+        }
+        let k = max / longest;
+        Self { dpr: self.dpr * k, ui_scale: (self.ui_scale * k).max(MIN_PIXEL_RATIO) }
     }
 
     /// The canvas backing store for a `css_w`x`css_h` CSS box (at least 1x1).
@@ -365,6 +397,59 @@ mod scale_tests {
         }
         // A bogus dpr is sanitised like any ratio.
         assert_eq!(WebScale::new(f64::NAN, None), WebScale { dpr: 1.0, ui_scale: 1.0 });
+    }
+
+    /// A backing store over the GL size limit lowers the effective dpr, not
+    /// the layout: the logical view and the pointer mapping stay put.
+    #[test]
+    fn web_scale_caps_the_backing_store_not_the_layout() {
+        // css box, dpr, pinned ui scale, limit, backing
+        type Case = ((f32, f32), f64, Option<f32>, u32, (u32, u32));
+        #[rustfmt::skip]
+        let cases: [Case; 7] = [
+            // A dpr-3 phone: inside a 4096 limit, over a 2048 one.
+            ((430.0, 932.0),   3.0, None,      4096, (1290, 2796)),
+            ((430.0, 932.0),   3.0, None,      2048, (945, 2048)),
+            // A 4K CSS window on a 2x display (or 200% browser zoom).
+            ((3840.0, 2160.0), 2.0, None,      4096, (4096, 2304)),
+            ((3840.0, 2160.0), 2.0, Some(1.0), 4096, (4096, 2304)),
+            ((3840.0, 2160.0), 2.0, Some(4.0), 4096, (4096, 2304)),
+            // Portrait: the taller side is the one that binds.
+            ((2160.0, 3840.0), 2.0, None,      4096, (2304, 4096)),
+            // Exactly at the limit: untouched.
+            ((2048.0, 1024.0), 2.0, None,      4096, (4096, 2048)),
+        ];
+        for ((css_w, css_h), dpr, pinned, limit, backing) in cases {
+            let raw = WebScale::new(dpr, pinned);
+            let s = raw.capped(css_w, css_h, limit);
+            let (bw, bh) = s.backing_size(css_w, css_h);
+            assert_eq!((bw, bh), backing, "{css_w}x{css_h}  {pinned:?} / {limit}");
+            assert!(bw <= limit && bh <= limit);
+            let (rw, rh) = raw.backing_size(css_w, css_h);
+            assert_eq!(s == raw, rw <= limit && rh <= limit, "capped only when over");
+            // The same logical view as the uncapped scale (to the pixel
+            // rounding of the smaller backing store) ...
+            let (want, got) = (raw.frame_size(rw, rh), s.frame_size(bw, bh));
+            assert!((got.width - want.width).abs() < 0.5, "{got:?} vs {want:?}");
+            assert!((got.height - want.height).abs() < 0.5, "{got:?} vs {want:?}");
+            assert_eq!(got.physical(), (bw, bh), "drawable round trip");
+            // ... and the same CSS -> logical pointer mapping.
+            let p = Vec2::new(css_w, css_h);
+            assert!((s.css_to_logical(p) - raw.css_to_logical(p)).length() < 1e-2);
+        }
+        // A UI scale pinned so low that the cap would take it under the
+        // floor keeps the floor: a smaller view, still a consistent one.
+        let s = WebScale::new(2.0, Some(0.5)).capped(3840.0, 2160.0, 4096);
+        assert_eq!(s.ui_scale, MIN_PIXEL_RATIO);
+        let f = s.frame_size(4096, 2304);
+        assert_eq!((f.width, f.height), (8192.0, 4608.0));
+        let corner = s.css_to_logical(Vec2::new(3840.0, 2160.0));
+        assert!((corner - Vec2::new(f.width, f.height)).length() < 1e-2, "{corner}");
+        // A zero limit (a failed query the caller did not replace) is 1.
+        assert_eq!(
+            WebScale::new(1.0, None).capped(800.0, 600.0, 0).backing_size(800.0, 600.0).0,
+            1
+        );
     }
 }
 
