@@ -638,7 +638,7 @@ pub fn builtin_shaders() -> Vec<BuiltinShader> {
             unif: &["color_tex"],
         },
         // Graph element (`graph.rs`): instanced AA polyline segments and
-        // min/max envelope trapezoids read straight from the series VBOs.
+        // min/max envelope columns read straight from the series VBOs.
         BuiltinShader {
             name: "graphLine",
             vertex: "graph_line.vert",

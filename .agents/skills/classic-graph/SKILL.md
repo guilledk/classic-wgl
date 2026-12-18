@@ -134,12 +134,16 @@ engine.graph_push("frame_ms", frame as f32, ms);
   ends get straight extensions (`u_first` / `u_last`).  Coverage: signed
   distance across the line, `fwidth` AA, a one-pixel fringe.
 - **Envelope** (`graphEnvelope`, `graph_envelope.{vert,frag}`): one instance
-  per pair of consecutive buckets, a 4-vertex `TRIANGLE_STRIP` trapezoid
-  between the bucket centres, widened by the line half-width (so a flat
-  signal still reads as a line) plus the AA fringe.  A band no taller than
+  per pair of consecutive buckets, a 4-vertex `TRIANGLE_STRIP` column
+  between the bucket centres as tall as the **union** of the two (min of
+  mins, max of maxes), widened by the line half-width (so a flat signal
+  still reads as a line) plus the AA fringe.  Every x is so covered by a
+  column holding its own bucket's whole range: a one-bucket spike draws at
+  the height `auto_y` fits (a trapezoid between the centres ramped it
+  toward its neighbours, down to about half).  A bucket no taller than
   the line draws at full alpha; one well past it fades to
-  `style.envelope_alpha`, so the zoom-out switch from polyline to envelope
-  does not flash.
+  `style.envelope_alpha` (from each bucket's own height, not the union),
+  so the zoom-out switch from polyline to envelope does not flash.
 - Never `gl.LINES`.  Everything is in **physical** pixels inside the shader:
   `px = u_offset + (p − u_origin) · u_scale` (`plot_transform`), with the
   logical `line_width` × `pixel_ratio`; a line under one pixel draws one
@@ -272,8 +276,10 @@ unchanged.
   + double-click, hide / despawn).
 - `classic-engine/src/graph_tests.rs` (headless EGL readback): polyline and
   envelope sine at ratio 1 and 2, plot-rect clipping, 1M points →
-  `<= 4 · (plot_w + 2)` vertices, and a ring streamed past its wrap (GPU
-  mirror built before the wrap) lit in every column.
+  `<= 4 · (plot_w + 2)` vertices, a ring streamed past its wrap (GPU
+  mirror built before the wrap) lit in every column, a one-sample spike
+  filled to its full height in envelope mode at six sub-pixel phases, and
+  the shared VAO still bound after a mirror is created.
 - `classic-demo/src/perf_graph.rs`: `Shift+G` opens (and a bare `G` does
   not), feeds, ranks and closes; slot assignment.
 - Captures: open it from a scenario with `keyPress ShiftLeft` + `keyPress

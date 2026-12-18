@@ -13,7 +13,8 @@
 //!   limit and a bevel fallback.
 //! - **Levels >= 1** ([`Bucket`]s) draw as a min/max envelope
 //!   (`graphEnvelope`): one instance per pair of consecutive buckets, a
-//!   four-vertex trapezoid between their centres.
+//!   four-vertex column between their centres as tall as the union of the
+//!   two, so a one-bucket spike keeps its full height.
 //!
 //! Both are `O(entries in view)` vertices (the level is chosen so that is
 //! about the plot width) and at most two draws per series (the ring may
