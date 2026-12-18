@@ -58,7 +58,7 @@ once, at the boundary:
   display: native `Window::scale_factor()` (updated on
   `ScaleFactorChanged`), web `window.devicePixelRatio` (re-read on
   `resize`).  `clamp_pixel_ratio` replaces a non-finite ratio with 1 and
-  floors it at `MIN_PIXEL_RATIO` (0.5).
+  keeps it within `MIN_PIXEL_RATIO` (0.5) and `MAX_PIXEL_RATIO` (8).
 - **Native** opens the window at `LogicalSize(1280, 720)` and divides
   `CursorMoved` and `PixelDelta` wheel input by the ratio.  On X11, winit
   reads the scale from `Xft.dpi` (or `WINIT_X11_SCALE_FACTOR`).

@@ -141,11 +141,18 @@ impl BootTimer {
 /// clamped up to it / replaced by 1).
 pub const MIN_PIXEL_RATIO: f32 = 0.5;
 
-/// Sanitise a display scale: non-finite or non-positive -> 1, else at least
-/// [`MIN_PIXEL_RATIO`].
+/// The largest display scale a backend accepts.  Shipping displays stop at
+/// about 4 (phones) and a browser zoomed to 400% on a 2x screen reports 8;
+/// past that a 1280x720-pixel window is a view under 160x90 points, too
+/// small to lay any UI out in, and an absurd value (`?pixel_ratio=1e30`)
+/// used to give a near-zero one.
+pub const MAX_PIXEL_RATIO: f32 = 8.0;
+
+/// Sanitise a display scale: non-finite or non-positive -> 1, else within
+/// [`MIN_PIXEL_RATIO`]`..=`[`MAX_PIXEL_RATIO`].
 pub fn clamp_pixel_ratio(ratio: f64) -> f32 {
     if ratio.is_finite() && ratio > 0.0 {
-        (ratio as f32).max(MIN_PIXEL_RATIO)
+        ratio.clamp(MIN_PIXEL_RATIO as f64, MAX_PIXEL_RATIO as f64) as f32
     } else {
         1.0
     }
@@ -289,6 +296,13 @@ mod scale_tests {
     fn pixel_ratio_is_sanitised() {
         assert_eq!(clamp_pixel_ratio(2.0), 2.0);
         assert_eq!(clamp_pixel_ratio(0.25), MIN_PIXEL_RATIO);
+        assert_eq!(clamp_pixel_ratio(8.0), MAX_PIXEL_RATIO);
+        // Huge but finite: clamped in f64, before the cast can overflow f32.
+        for big in [8.5, 1e30, 1e300, f64::MAX] {
+            assert_eq!(clamp_pixel_ratio(big), MAX_PIXEL_RATIO, "{big}");
+        }
+        let view = FrameSize::from_physical(1280, 720, 1e30);
+        assert_eq!((view.width, view.height), (160.0, 90.0), "never a near-zero view");
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(clamp_pixel_ratio(bad), 1.0, "{bad}");
         }
