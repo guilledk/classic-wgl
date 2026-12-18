@@ -30,7 +30,7 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   `scissor_rect` / `Gfx::scissor_logical`.  The model pixelation target
   and the bloom levels follow the logical view, so they look the same at
   any scale.  Added `Engine::pixel_ratio` / `set_pixel_ratio` /
-  `frame_sized`.
+  `frame_sized` (#214).
 
 - A sprite pose preview in classic-demo's entity inspector: the selected
   sprite's frame drawn into the detail panel, with direction / pitch /
@@ -544,7 +544,7 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   logical view (backing / UI scale), with the cursor, pointer-lock and
   wheel deltas mapped CSS × dpr / UI scale.  Unpinned nothing changes.
   The boot logs `web: devicePixelRatio X, ui scale Y` like native's
-  `native: scale factor X -> pixel ratio Y`.
+  `native: scale factor X -> pixel ratio Y` (#214).
 
 - A crafted `.glb` could panic the model loader or make it ask for a huge
   allocation through `EXT_meshopt_compression`: `decode_vertex_buffer`
