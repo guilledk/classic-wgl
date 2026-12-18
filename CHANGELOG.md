@@ -25,7 +25,7 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   scissored to the plot rect.  `UIManager::spawn_graph` builds a framed
   plot (`GraphElem { frame, plot }`).  A graph traces as one `"Graph"`
   item (rect, view, series colours), and the `graph_verts` perf counter
-  counts its vertices.  New `classic-graph` skill.
+  counts its vertices.  New `classic-graph` skill (#216).
 - Graph core, the data half of a graph UI element for large series
   (no GL yet).  `classic_core::graph::SeriesBuf` is a power-of-two ring
   of `(x, y)` samples (`from_points` for a static series, `push` to
