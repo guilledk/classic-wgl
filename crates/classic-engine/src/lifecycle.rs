@@ -285,7 +285,14 @@ impl Engine {
         }
 
         // Guest interaction events: click + enter/exit for subscribed entities.
-        if !self.subscribed.is_empty() {
+        // Not while the simulation is paused: the guests only drain the queue
+        // in their (held) update, so it would grow for as long as the pause
+        // lasts and replay the paused interval's input on resume.
+        // `guest_hover` is left alone, so the first unpaused frame emits the
+        // exit / enter pair that reconciles it with where the pointer is now.
+        // A click is deliberately not gated on `consumed_click`: a guest
+        // `ui_button` consumes its own click and still hears it here.
+        if !self.subscribed.is_empty() && !self.sim_paused {
             if self.physics.mouse_clicked {
                 if let Some(name) = self.pick_subscribed(mp.x, mp.y) {
                     self.guest_events.push_back(GuestEvent { kind: 0, name });
