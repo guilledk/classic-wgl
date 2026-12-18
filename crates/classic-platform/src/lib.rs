@@ -200,6 +200,44 @@ pub fn to_logical(physical: Vec2, pixel_ratio: f32) -> Vec2 {
     physical / pixel_ratio
 }
 
+/// The native window's default view, in logical points.
+pub const DEFAULT_WINDOW_POINTS: (u32, u32) = (1280, 720);
+
+/// The size to request a native window at (winit's `LogicalSize` /
+/// `PhysicalSize`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowSize {
+    /// Points at the display's own scale factor.
+    Logical(u32, u32),
+    /// Exact drawable pixels, whatever the display's scale factor.
+    Physical(u32, u32),
+}
+
+/// The size the native window opens at.  Following the display (no pinned
+/// ratio, nothing forced) it is [`DEFAULT_WINDOW_POINTS`] logical, which the
+/// window system multiplies by its scale factor.  A **pinned** ratio `r`
+/// (`CLASSIC_PIXEL_RATIO`, or the 1 of a `CLASSIC_TEST` / golden run) makes
+/// the view `drawable / r` whatever the display, so the drawable is asked
+/// for in pixels, `points × r`: a logical request on a 2x display would give
+/// a pinned-1 test run a 2560x1440-point view.  A **forced** drawable side
+/// (`CLASSIC_WIDTH` / `CLASSIC_HEIGHT`, physical pixels) is asked for as is;
+/// an unforced side beside it is `points × r` (`r` = 1 when unpinned, where
+/// the display's scale is not known before the window exists).
+pub fn initial_window_size(
+    pinned_ratio: Option<f32>,
+    forced_px: (Option<u32>, Option<u32>),
+) -> WindowSize {
+    let (pw, ph) = DEFAULT_WINDOW_POINTS;
+    if pinned_ratio.is_none() && forced_px == (None, None) {
+        return WindowSize::Logical(pw, ph);
+    }
+    let r = pinned_ratio.map_or(1.0, |r| clamp_pixel_ratio(r as f64));
+    let side = |forced: Option<u32>, points: u32| {
+        forced.unwrap_or_else(|| to_physical(points as f32, r)).max(1)
+    };
+    WindowSize::Physical(side(forced_px.0, pw), side(forced_px.1, ph))
+}
+
 /// The backing-store side limit the web backend assumes when the context
 /// does not report one (a lost context answers its size queries with
 /// nothing): 4096, twice what WebGL 2 guarantees (2048) and what every
@@ -397,6 +435,30 @@ mod scale_tests {
         }
         // A bogus dpr is sanitised like any ratio.
         assert_eq!(WebScale::new(f64::NAN, None), WebScale { dpr: 1.0, ui_scale: 1.0 });
+    }
+
+    /// The native window: logical points when it follows the display, exact
+    /// pixels (`points × ratio`, or the forced drawable) when the ratio is
+    /// pinned or a side is forced, so the view never depends on the display.
+    #[test]
+    fn the_window_is_requested_in_pixels_when_the_view_is_pinned() {
+        use WindowSize::{Logical, Physical};
+        assert_eq!(initial_window_size(None, (None, None)), Logical(1280, 720));
+        // The deterministic paths pin 1: 1280x720 px on any display, which
+        // the resize path turns back into a 1280x720-point view.
+        for (r, px) in [(1.0, (1280, 720)), (1.5, (1920, 1080)), (2.0, (2560, 1440))] {
+            assert_eq!(initial_window_size(Some(r), (None, None)), Physical(px.0, px.1), "{r}");
+            let view = FrameSize::from_physical(px.0, px.1, r);
+            assert_eq!((view.width, view.height), (1280.0, 720.0), "{r}");
+        }
+        // `CLASSIC_WIDTH` / `CLASSIC_HEIGHT` are the drawable, pinned or not.
+        assert_eq!(initial_window_size(None, (Some(800), Some(600))), Physical(800, 600));
+        assert_eq!(initial_window_size(Some(2.0), (Some(800), Some(600))), Physical(800, 600));
+        assert_eq!(initial_window_size(Some(2.0), (Some(800), None)), Physical(800, 1440));
+        assert_eq!(initial_window_size(None, (None, Some(600))), Physical(1280, 600));
+        // Bogus input never asks for an empty or absurd window.
+        assert_eq!(initial_window_size(Some(f32::NAN), (None, None)), Physical(1280, 720));
+        assert_eq!(initial_window_size(Some(1.0), (Some(0), None)), Physical(1, 720));
     }
 
     /// A backing store over the GL size limit lowers the effective dpr, not
