@@ -21,7 +21,7 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   boundary and profile without a sink, `last_frame` returns a
   `FrameSample` and `last_gpu` a delayed `GpuSample`.  With
   `CLASSIC_PERF` also on, its JSON output stays byte-for-byte the same.
-  Nothing is spawned and the profiler stays off until the first press.
+  Nothing is spawned and the profiler stays off until the first press (#217).
 - Graph chrome and interaction.  `Engine::spawn_graph` adds tick labels,
   a title and a legend (colour swatch, name, last value, refreshed every
   10 frames) as pooled SDF text.  With `GraphOptions::interactive` it
@@ -34,7 +34,7 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   `z`, and `GraphSeriesRef` a legend `label`.  A followed tail now grows
   from the oldest sample until the data fills the window.  The web
   `cargo xtask capture` script gains `key-down` / `key-up` steps (hold a
-  modifier).
+  modifier) (#217).
 - Graph rendering: the graph element now draws.  Each series' pyramid
   levels mirror into VBOs that upload whole on first use, then only the
   slots `take_dirty` reports.  Seam pads (a copy of the last slot before
