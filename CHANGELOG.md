@@ -21,7 +21,7 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   and `Engine::pose_axes` / `current_pose` / `posed_parts` with `Pose`,
   `PosePart`, framed by the same code `sprite_pose` and the vehicle layer
   update run (now shared helpers).  `SpriteAxes::pose_of` inverts
-  `frame_index`.
+  `frame_index` (#213).
 
 - An entity inspector in classic-demo: `Backquote` pauses the simulation
   and opens a ROM → assets / entities tree (entities paged by namespace)
