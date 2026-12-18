@@ -17,7 +17,7 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   position, related assets and its components); a click in the world
   picks the entity under it.  Installed with the dev HUD, closed by
   default.  `Engine::world_to_screen` projects a world-metre point to
-  screen pixels, and `Engine::selectable_footprint` is public.
+  screen pixels, and `Engine::selectable_footprint` is public (#212).
 
 - A simulation pause: `Engine::set_sim_paused` / `sim_paused`, and
   `Engine::on_sim_update` for gameplay closures.  While paused, `frame()`
