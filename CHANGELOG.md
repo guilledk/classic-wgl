@@ -16,7 +16,7 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   decay and the `CLASSIC_TEST` runner; input, camera, the host
   `on_update` closures, UI and rendering run on.  Sim and host closures
   share one list, so an unpaused frame keeps its order.  classic-demo's
-  guest update, animator and model system are now sim closures.
+  guest update, animator and model system are now sim closures (#211).
 
 - `cargo xtask capture web --url <base>` drives a deployed site (e.g.
   https://guilledk.github.io/) with the same script steps, `throttle` and
