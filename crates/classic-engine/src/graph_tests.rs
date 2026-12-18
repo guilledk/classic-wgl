@@ -281,3 +281,23 @@ fn a_wrapped_polyline_has_no_seam_gap() {
 fn a_wrapped_envelope_has_no_seam_gap() {
     streamed_ramp_is_continuous(1 << 14, 40_000, GraphMode::Envelope);
 }
+
+/// A series' GPU mirror is built in the middle of the UI phase, just before
+/// the plot grid draws with shared-VAO geometry: creating one must leave the
+/// shared VAO bound, not none.
+#[test]
+fn creating_a_series_mirror_keeps_the_shared_vao_bound() {
+    use glow::HasContext;
+
+    let Some((platform, mut engine)) = gl_engine(64, 64, 1.0) else { return };
+    Frame::render(&platform, &mut engine);
+    let gfx = engine.gfx.as_ref().unwrap();
+    let bound = || unsafe { gfx.gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING) };
+    let shared = bound();
+    assert_ne!(shared, 0, "a frame leaves the shared VAO bound");
+    let (x, y) = sine(64);
+    let mut buf = SeriesBuf::from_points(&x, &y);
+    let gpu = gfx.create_series_gpu(&mut buf);
+    assert_eq!(bound(), shared, "the mirror's own VAO setup leaked out");
+    gpu.delete(&gfx.gl);
+}

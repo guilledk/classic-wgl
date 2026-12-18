@@ -232,7 +232,7 @@ pub(crate) fn draw_graph(
         if s.gpu.as_ref().is_some_and(|g| g.capacity() != s.buf.capacity()) {
             store.retired.extend(s.gpu.take());
         }
-        let gpu = s.gpu.get_or_insert_with(|| SeriesGpu::new(&gfx.gl, &mut s.buf));
+        let gpu = s.gpu.get_or_insert_with(|| gfx.create_series_gpu(&mut s.buf));
         gpu.sync(&gfx.gl, &mut s.buf);
     }
     let bufs: Vec<&SeriesBuf> =

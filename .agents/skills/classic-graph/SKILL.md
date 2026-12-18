@@ -115,6 +115,8 @@ engine.graph_push("frame_ms", frame as f32, ms);
   divisors live there, never on the shared `Gfx` VAO) and one VBO per level,
   **uploaded whole on first use**, then only its dirty slots
   (`SeriesGpu::sync` → `buffer_sub_data`).  Never-drawn levels cost nothing.
+  Create one with `Gfx::create_series_gpu`, which rebinds the shared VAO
+  (the mirror is built mid-UI-phase, just before the grid draws).
 - **Seam pads**: a level VBO is `[slot last][slots…][slot 0][slot 1]`
   (`PAD_LEAD = 1`, `PAD_TRAIL = 2`), re-uploaded whenever the level changes.
   An instance reads its neighbours at consecutive offsets, so the instance

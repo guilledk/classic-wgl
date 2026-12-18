@@ -117,8 +117,10 @@ pub struct SeriesGpu {
 
 impl SeriesGpu {
     /// An empty mirror for `buf` (no level resident yet).  Clears `buf`'s
-    /// dirty tracking: a level uploads whole on first use.
-    pub fn new(gl: &glow::Context, buf: &mut SeriesBuf) -> Self {
+    /// dirty tracking: a level uploads whole on first use.  Leaves **no**
+    /// VAO bound: go through [`Gfx::create_series_gpu`], which restores the
+    /// shared one.
+    fn new(gl: &glow::Context, buf: &mut SeriesBuf) -> Self {
         let vao = unsafe { gl.create_vertex_array() }.expect("create graph VAO");
         unsafe {
             gl.bind_vertex_array(Some(vao));
@@ -239,6 +241,17 @@ pub fn plot_transform(
 }
 
 impl Gfx {
+    /// A series' GPU mirror ([`SeriesGpu`]) for `buf`, with the shared VAO
+    /// bound again afterwards (as `upload_sprite_instances` does after its
+    /// own VAO setup): the mirror is built lazily in the middle of the UI
+    /// phase, and the draws that follow it (the plot grid first) need the
+    /// shared VAO's attribute state.
+    pub fn create_series_gpu(&self, buf: &mut SeriesBuf) -> SeriesGpu {
+        let gpu = SeriesGpu::new(&self.gl, buf);
+        unsafe { self.gl.bind_vertex_array(Some(self.vao)) };
+        gpu
+    }
+
     /// Draw `sel` of one series (see the module docs); returns the vertex
     /// count.  The caller scissors to the plot rect
     /// ([`Gfx::scissor_logical`]) and runs in the UI phase (depth test off,
