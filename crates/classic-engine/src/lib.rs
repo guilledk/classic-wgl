@@ -3,8 +3,8 @@
 //! God-object orchestrator.  Contains the `Engine` struct, frame lifecycle,
 //! prefab init-* builders, editor tools, and the CLASSIC_TEST runner.
 //!
-//! `Engine`'s methods are split by concern: `lifecycle` (construction +
-//! `frame`), `hooks` (callback registration + the host API), `boot_api` (ROM
+//! `Engine`'s methods are split by concern: `construct` (`Engine::new`),
+//! `lifecycle` (`frame`), `hooks` (callback registration + the host API), `boot_api` (ROM
 //! boot and hydration), `render` (GPU rebuilds + sprite resolution) and `model`
 //! (3D glTF `Model` clip playback + draw prep).
 //!
@@ -39,6 +39,7 @@ pub mod ui;
 pub mod vehicle;
 
 mod boot_api;
+mod construct;
 mod dir_blend;
 #[cfg(test)]
 mod display_scale_tests;

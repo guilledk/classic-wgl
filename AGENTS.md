@@ -94,7 +94,8 @@ crates/
   classic-gfx/            GL rendering layer: Gfx struct, draw_* fns, GlBuffer, GlFrameBuffer, shaders,
                           graph.rs (graph series VBOs + instanced AA polyline / min-max envelope)
   classic-platform/       Platform trait: native (winit), web (web-sys), headless (EGL), InputState
-  classic-engine/         generic engine: lib.rs (`Engine` struct), lifecycle.rs (new + frame),
+  classic-engine/         generic engine: lib.rs (`Engine` struct), construct.rs (new),
+                          lifecycle.rs (frame),
                           hooks.rs (hook surface + host API), boot/ (BootPlan, the BootPipeline
                           stage machine + BootFinish app hook, and the drivers: run_sync,
                           InterleavedBoot — per-frame, optionally fed by a boot thread),
@@ -138,7 +139,7 @@ create a `plans/` dir here (`.gitignore` keeps `/plans/` as a guard).
   There is no system scheduler; update logic lives in `Engine::on_update(FnMut(&mut Engine))`
   closures registered by `init_*` prefabs.
 - **The `Engine` struct** (`crates/classic-engine/src/lib.rs`; its methods live in
-  `lifecycle.rs`, `hooks.rs`, `boot_api.rs` and `render.rs`) is the generic engine core:
+  `construct.rs`, `lifecycle.rs`, `hooks.rs`, `boot_api.rs` and `render.rs`) is the generic engine core:
   `World`, `PhysicsProvider`, `Camera`, `Time`, `InputState`, `Gfx`, `UIManager`, a
   `vehicles: HashMap<String, VehicleDef>` registry, and tilemap/nav plumbing.  It holds
   **no demo state** — editor/widget handles and light
