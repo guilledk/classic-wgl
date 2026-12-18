@@ -596,11 +596,11 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   for as long as the inspector stayed open and the guest then got the
   paused interval's input, inspector clicks included, in one burst.  A
   paused frame now queues nothing, and the first unpaused frame emits the
-  exit / enter pair that matches where the pointer is (#PRNUM).
+  exit / enter pair that matches where the pointer is (#218).
 - `?pixel_ratio=` / `CLASSIC_PIXEL_RATIO` had no upper bound: `1e30` gave a
   near-zero logical view and `1e300` an infinite ratio.
   `clamp_pixel_ratio` now stops at `MAX_PIXEL_RATIO` (8, twice the largest
-  shipping display scale) (#PRNUM).
+  shipping display scale) (#218).
 - The web canvas backing store (`CSS size × devicePixelRatio`) had no size
   cap.  Past the context's limit the browser shrinks the drawing buffer
   behind a canvas that still reports the size asked for, while the engine
@@ -608,27 +608,27 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
   `WebScale::capped` now lowers the effective ratio until neither side
   passes `min(MAX_RENDERBUFFER_SIZE, MAX_TEXTURE_SIZE)` (4096 when the
   context reports neither), and the UI scale with it, so the layout and
-  the pointer mapping stay and only sharpness drops (#PRNUM).
+  the pointer mapping stay and only sharpness drops (#218).
 - A windowed run with the pixel ratio pinned (`CLASSIC_PIXEL_RATIO`, or
   the 1 of `CLASSIC_TEST` / golden) depended on the display: the window
   was always requested at `LogicalSize(1280, 720)`, a 2560x1440-point view
   on a 2x screen at ratio 1.  A pinned ratio now requests
   `PhysicalSize(1280 × ratio, 720 × ratio)`, and a forced `CLASSIC_WIDTH`
   / `CLASSIC_HEIGHT` side as is, kept across a scale-factor change
-  (#PRNUM).
+  (#218).
 - The inspector's ROM panel could panic on a non-ASCII `sha256`: it
   sliced the first 16 bytes of a string from `roms.json`.  It now cuts on
-  a character boundary (#PRNUM).
+  a character boundary (#218).
 - Creating a graph series' GPU mirror left no VAO bound, so the plot grid
   drawn right after it on a graph's first frame ran on the default VAO.
-  `Gfx::create_series_gpu` rebinds the shared one (#PRNUM).
+  `Gfx::create_series_gpu` rebinds the shared one (#218).
 - The graph envelope could draw a one-bucket spike at about half height:
   each instance was a trapezoid between two bucket centres, ramping the
   spike toward its neighbours, while `auto_y` fits the true maximum.  Each
   instance is now a column as tall as the union of its two buckets, with
-  the same vertex count (#PRNUM).
+  the same vertex count (#218).
 - `classic-engine`'s `lifecycle.rs` had passed the ~2k-line split rule:
-  `Engine::new` moved to `construct.rs`, with no behaviour change (#PRNUM).
+  `Engine::new` moved to `construct.rs`, with no behaviour change (#218).
 - `?pixel_ratio=` on the web only raised the canvas resolution and never
   enlarged the layout, unlike native `CLASSIC_PIXEL_RATIO`: on a display
   whose browser reports `devicePixelRatio` 1 (X11 without `Xft.dpi`)
