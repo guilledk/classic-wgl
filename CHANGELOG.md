@@ -8,6 +8,8 @@ See [`VERSIONING.md`](VERSIONING.md) for the release policy and process.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-18
+
 ### Added
 
 - Live perf graph: `Shift+KeyG` in the dev HUD opens a bottom-right
